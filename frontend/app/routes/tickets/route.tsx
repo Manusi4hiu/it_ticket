@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useSearchParams, useNavigate, useRevalidator } from "react-router";
+import { useSearchParams, useNavigate, useRevalidator, useNavigation } from "react-router";
 import type { Route } from "./+types/route";
 import {
   Search,
+  Loader2,
   X,
   ChevronDown,
   Inbox,
@@ -28,9 +29,44 @@ import {
   type Agent
 } from "~/services/ticket.service";
 import { settingsApi, type Status, type Category, type Priority } from "~/services/settings.service";
+import { getAuthToken } from "~/services/api.service";
 import { runWithAuth } from "~/services/session.service";
-import { sortStatusesByWorkflow, getStatusWorkflowRank, canTakeTicket, inferFilterGroup } from "~/utils/ticket-ui";
+import { sortStatusesByWorkflow, getStatusWorkflowRank, canTakeTicket, inferFilterGroup, getPriorityColor, getPriorityLabel, isTopLevelPriority } from "~/utils/ticket-ui";
 import styles from "./style.module.css";
+
+function parseTicketFilters(url: URL, allStatuses: Status[]) {
+  // Default view (tanpa status param) = grup New — tiket New adalah kerjaan utama helpdesk.
+  // status=all eksplisit = semua status tanpa batasan.
+  const newDefaultNames = allStatuses
+    .filter((s: any) => (s.filterGroup || inferFilterGroup(s.name, s.isDefault)) === "new")
+    .map((s: any) => s.name);
+  const statusParam = url.searchParams.get("status");
+  return {
+    status: !statusParam ? (newDefaultNames.join(",") || undefined) : (statusParam === "all" ? undefined : statusParam),
+    priority: url.searchParams.get("priority") || undefined,
+    category: url.searchParams.get("category") || undefined,
+    assignedTo: url.searchParams.get("assignedTo") || undefined,
+    search: (url.searchParams.get("search") || "").trim() || undefined,
+    startDate: url.searchParams.get("startDate") || undefined,
+    endDate: url.searchParams.get("endDate") || undefined,
+    page: parseInt(url.searchParams.get("page") || "1"),
+    per_page: 15
+  };
+}
+
+type TicketsStaticCache = {
+  token: string;
+  lastUrl: string;
+  session: any;
+  agents: Agent[];
+  statuses: Status[];
+  allStatuses: Status[];
+  categories: Category[];
+  priorities: Priority[];
+  stats: any;
+};
+
+let ticketsStaticCache: TicketsStaticCache | null = null;
 
 export async function loader({ request }: Route.LoaderArgs) {
   return runWithAuth(request, async (session) => {
@@ -39,24 +75,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     const statusResponse = await settingsApi.getStatuses();
 
     const allStatuses = statusResponse.data?.data || [];
-
-    // Default view (tanpa status param) = grup New — tiket New adalah kerjaan utama helpdesk.
-    // status=all eksplisit = semua status tanpa batasan.
-    const newDefaultNames = allStatuses
-      .filter((s: any) => (s.filterGroup || inferFilterGroup(s.name, s.isDefault)) === "new")
-      .map((s: any) => s.name);
-    const statusParam = url.searchParams.get("status");
-    const filters = {
-      status: !statusParam ? (newDefaultNames.join(",") || undefined) : (statusParam === "all" ? undefined : statusParam),
-      priority: url.searchParams.get("priority") || undefined,
-      category: url.searchParams.get("category") || undefined,
-      assignedTo: url.searchParams.get("assignedTo") || undefined,
-      search: url.searchParams.get("search") || undefined,
-      startDate: url.searchParams.get("startDate") || undefined,
-      endDate: url.searchParams.get("endDate") || undefined,
-      page: parseInt(url.searchParams.get("page") || "1"),
-      per_page: 15
-    };
+    const filters = parseTicketFilters(url, allStatuses);
 
     const [ticketResponse, agents, categoryResponse, priorityResponse, statsResponse] = await Promise.all([
       getTickets(filters),
@@ -71,8 +90,8 @@ export async function loader({ request }: Route.LoaderArgs) {
       tickets: ticketResponse.tickets,
       totalTickets: ticketResponse.total,
       agents,
-      // Closed tetap di-hide dari halaman utama by design; status lain semua masuk
-      statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
+      statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false) as Status[],
+      allStatuses: (statusResponse.data?.data || []) as Status[],
       // Dropdown filter tersinkron master data: hanya yg Active (isActive !== false).
       // Kategori/priority baru yg Active otomatis muncul tanpa ubah kode.
       categories: ((categoryResponse.data?.data || []) as Category[]).filter((c: any) => c.isActive !== false),
@@ -83,6 +102,53 @@ export async function loader({ request }: Route.LoaderArgs) {
   });
 }
 
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  const currentToken = getAuthToken();
+  const isFilterChangeOnly =
+    Boolean(currentToken) &&
+    Boolean(ticketsStaticCache) &&
+    ticketsStaticCache!.token === currentToken &&
+    ticketsStaticCache!.lastUrl !== request.url;
+
+  if (isFilterChangeOnly && ticketsStaticCache) {
+    const url = new URL(request.url);
+    const filters = parseTicketFilters(url, ticketsStaticCache.allStatuses);
+    const ticketResponse = await getTickets(filters, request.signal);
+    if (!request.signal.aborted) {
+      ticketsStaticCache.lastUrl = request.url;
+      return {
+        session: ticketsStaticCache.session,
+        tickets: ticketResponse.tickets,
+        totalTickets: ticketResponse.total,
+        agents: ticketsStaticCache.agents,
+        statuses: ticketsStaticCache.statuses,
+        allStatuses: ticketsStaticCache.allStatuses,
+        categories: ticketsStaticCache.categories,
+        priorities: ticketsStaticCache.priorities,
+        stats: ticketsStaticCache.stats,
+        filters
+      };
+    }
+  }
+
+  const serverData = await serverLoader();
+  const freshToken = getAuthToken();
+  if (freshToken) {
+    ticketsStaticCache = {
+      token: freshToken,
+      lastUrl: request.url,
+      session: serverData.session,
+      agents: serverData.agents,
+      statuses: serverData.statuses,
+      allStatuses: serverData.allStatuses,
+      categories: serverData.categories,
+      priorities: serverData.priorities,
+      stats: serverData.stats,
+    };
+  }
+  return serverData;
+}
+
 export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const { 
     session,
@@ -90,6 +156,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     totalTickets, 
     agents, 
     statuses, 
+    allStatuses,
     categories, 
     priorities,
     stats,
@@ -104,9 +171,39 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const navigation = useNavigation();
   const { revalidate } = useRevalidator();
+  const urlSearch = searchParams.get("search") || "";
+  const trimmedUrlSearch = urlSearch.trim();
+  const isSearchLoading = navigation.state === "loading";
   const [searchValue, setSearchValue] = useState(initialFilters.search || "");
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSearchUrlsRef = useRef<string[]>([]);
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
+
+  // Seed client static cache on initial SSR hydration, and clear when leaving /tickets
+  useEffect(() => {
+    const token = getAuthToken();
+    if (token && !ticketsStaticCache) {
+      ticketsStaticCache = {
+        token,
+        lastUrl: window.location.href,
+        session,
+        agents,
+        statuses,
+        allStatuses,
+        categories,
+        priorities,
+        stats,
+      };
+    }
+  }, [session, agents, statuses, allStatuses, categories, priorities, stats]);
+
+  useEffect(() => {
+    return () => {
+      ticketsStaticCache = null;
+    };
+  }, []);
   const isAdministrator = session?.userRole === 'Administrator' || session?.userRole?.toLowerCase() === 'administrator';
 
   // In-header filter popover state
@@ -155,32 +252,74 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     return me?.isOnBreak === true || me?.presenceStatus === 'break';
   }, [session, agents]);
 
-  // Sorted tickets: workflow rank New → Triaged → Assigned → In Progress → Resolved (no closed)
+  // Keep exact backend relevance rank while search is active; otherwise workflow rank
   const sortedTickets = useMemo(() => {
+    if (trimmedUrlSearch) return tickets;
     return [...tickets].sort((a, b) => {
       const ra = getStatusWorkflowRank(a.status);
       const rb = getStatusWorkflowRank(b.status);
       if (ra !== rb) return ra - rb;
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [tickets]);
+  }, [tickets, trimmedUrlSearch]);
 
-  // Debounce search
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (searchValue !== (searchParams.get("search") || "")) {
-        const newParams = new URLSearchParams(searchParams);
-        if (searchValue) {
-          newParams.set("search", searchValue);
+  const applySearchToUrl = (rawVal: string) => {
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    const clean = rawVal.trim();
+    const currentClean = (searchParams.get("search") || "").trim();
+    if (clean === currentClean) return;
+    pendingSearchUrlsRef.current.push(clean);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (clean) {
+          next.set("search", clean);
         } else {
-          newParams.delete("search");
+          next.delete("search");
         }
-        newParams.set("page", "1");
-        setSearchParams(newParams);
-      }
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [searchValue]);
+        next.set("page", "1");
+        return next;
+      },
+      { replace: true },
+    );
+  };
+
+  const handleClearSearch = () => {
+    setSearchValue("");
+    applySearchToUrl("");
+  };
+
+  // Sync input only when URL changes externally (Back/Forward, Reset All Filters, pill close, navbar click).
+  // Self-triggered search commits never overwrite or cancel newer keystrokes while typing.
+  useEffect(() => {
+    const idx = pendingSearchUrlsRef.current.indexOf(trimmedUrlSearch);
+    if (idx !== -1) {
+      pendingSearchUrlsRef.current.splice(0, idx + 1);
+      return;
+    }
+    pendingSearchUrlsRef.current = [];
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    setSearchValue(urlSearch);
+  }, [urlSearch, trimmedUrlSearch]);
+
+  // Debounced search (320ms; clientLoader aborts stale requests and skips static/stats refetches)
+  useEffect(() => {
+    if (searchValue.trim() === trimmedUrlSearch) return;
+    const timer = setTimeout(() => {
+      applySearchToUrl(searchValue);
+    }, 320);
+    searchTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (searchTimerRef.current === timer) searchTimerRef.current = null;
+    };
+  }, [searchValue, trimmedUrlSearch]);
 
   const handleFilterChange = (key: string, value: string, closeDropdown: boolean = true) => {
     const newParams = new URLSearchParams(searchParams);
@@ -267,6 +406,11 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const isThisMonthActive = currentStartDate === thisMonthStartStr && currentEndDate === todayStr;
 
   const clearFilters = () => {
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    pendingSearchUrlsRef.current = [];
     setSearchParams(new URLSearchParams());
     setSearchValue("");
     setCustomStart("");
@@ -439,7 +583,9 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     const progressNames: string[] = [];
     const pendingNames: string[] = [];
 
-    statuses.forEach((s) => {
+    // Gunakan allStatuses agar definisi grup New/Progress/Done/Pending 100% sinkron
+    // dengan perhitungan badge stats backend (termasuk status Closed di grup done).
+    (allStatuses || statuses).forEach((s) => {
       const group = s.filterGroup || inferFilterGroup(s.name, s.isDefault);
       if (group === "new") newNames.push(s.name);
       else if (group === "done") doneNames.push(s.name);
@@ -453,7 +599,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       doneStatusNames: doneNames,
       pendingStatusNames: pendingNames,
     };
-  }, [statuses]);
+  }, [allStatuses, statuses]);
 
   // Segmented status buttons active state (multi-select chips):
   // tombol grup highlight selama SALAH SATU status grupnya ada di filter aktif.
@@ -515,7 +661,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       handleFilterChange("status", "all");
     } else {
       // Reconstruct with original casing for clean URL (API is case-insensitive anyway)
-      const correctCasing = statuses.filter(s => current.includes(s.name.toLowerCase())).map(s => s.name);
+      const correctCasing = (allStatuses || statuses).filter(s => current.includes(s.name.toLowerCase())).map(s => s.name);
       if (current.includes(SENTINEL_EMPTY)) correctCasing.push(SENTINEL_EMPTY);
       handleFilterChange("status", correctCasing.join(","));
     }
@@ -531,9 +677,15 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
   const handleDeleteTicket = async (ticketId: number) => {
     if (confirm("Are you sure you want to delete this ticket?")) {
+      const remainingOnPage = tickets.filter(t => t.id !== ticketId).length;
       const success = await deleteTicket(ticketId.toString());
       if (success) {
         setTickets(prev => prev.filter(t => t.id !== ticketId));
+        if (remainingOnPage === 0 && initialFilters.page > 1) {
+          handleFilterChange("page", String(initialFilters.page - 1), false);
+        } else {
+          revalidate();
+        }
       } else {
         alert("Failed to delete ticket. Please check your permissions.");
       }
@@ -544,13 +696,16 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
   const getPriorityIcon = (priority: string) => {
     const p = String(priority || "").toLowerCase();
+    const color = getPriorityColor(priority, priorities);
+    if (isTopLevelPriority(priority, priorities)) {
+      return <AlertTriangle className={`${styles.priorityIcon} ${styles.priorityCritical}`} style={{ color }} />;
+    }
     switch (p) {
-      case 'critical': return <AlertTriangle className={`${styles.priorityIcon} ${styles.priorityCritical}`} />;
-      case 'high': return <AlertCircle className={`${styles.priorityIcon} ${styles.priorityHigh}`} />;
-      case 'medium': return <Clock className={`${styles.priorityIcon} ${styles.priorityMedium}`} />;
-      case 'low': return <ArrowDownCircle className={`${styles.priorityIcon} ${styles.priorityLow}`} />;
-      // Priority custom dari master data: fallback ikon netral agar tetap tampil
-      default: return <Clock className={`${styles.priorityIcon} ${styles.priorityMedium}`} />;
+      case 'high': return <AlertCircle className={`${styles.priorityIcon} ${styles.priorityHigh}`} style={{ color }} />;
+      case 'medium': return <Clock className={`${styles.priorityIcon} ${styles.priorityMedium}`} style={{ color }} />;
+      case 'low': return <ArrowDownCircle className={`${styles.priorityIcon} ${styles.priorityLow}`} style={{ color }} />;
+      // Priority custom dari master data memakai warna dari master data Priority
+      default: return <AlertCircle className={styles.priorityIcon} style={{ color }} />;
     }
   };
 
@@ -569,7 +724,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const currentAssignedTo = currentAssignedToList.length ? currentAssignedToList.join(",") : "";
   const currentPriority = currentPriorityList.length ? currentPriorityList.join(",") : "";
   const currentCategory = currentCategoryList.length ? currentCategoryList.join(",") : "";
-  const hasActiveFilters = Boolean((currentStatusParam && currentStatusParam !== "all") || currentAssignedTo || currentPriority || currentCategory || currentStartDate || currentEndDate || searchValue);
+  const hasActiveFilters = Boolean((currentStatusParam && currentStatusParam !== "all") || currentAssignedTo || currentPriority || currentCategory || currentStartDate || currentEndDate || trimmedUrlSearch);
 
   // Filtered lists for popover search
   const filteredAgents = useMemo(() => {
@@ -708,20 +863,32 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
           {/* 1. Search Input & Date Filter in Top Bar */}
           <div className={styles.topFilterRow}>
             <div className={styles.searchInputWrapperFull}>
-              <Search className={styles.searchIcon} />
+              {isSearchLoading ? (
+                <Loader2 className={`${styles.searchIcon} ${styles.searchSpinner}`} aria-hidden="true" />
+              ) : (
+                <Search className={styles.searchIcon} aria-hidden="true" />
+              )}
               <input 
                 type="text" 
+                aria-label="Search tickets"
                 placeholder="Search summary, description, ticket code, or submitter..." 
                 className={styles.searchInput}
                 value={searchValue}
                 onChange={(e) => setSearchValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    applySearchToUrl(searchValue);
+                  }
+                }}
               />
               {searchValue && (
                 <button 
                   type="button" 
                   className={styles.searchClearBtn}
-                  onClick={() => setSearchValue("")}
+                  onClick={handleClearSearch}
                   title="Clear search"
+                  aria-label="Clear search"
                 >
                   <X size={16} />
                 </button>
@@ -914,10 +1081,10 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                     </span>
                   </span>
                 )}
-                {searchValue && (
+                {trimmedUrlSearch && (
                   <span className={styles.filterPill}>
-                    Query: "{searchValue}"
-                    <span className={styles.filterPillClose} onClick={() => setSearchValue("")}><X size={12} /></span>
+                    Query: "{trimmedUrlSearch}"
+                    <span className={styles.filterPillClose} onClick={handleClearSearch}><X size={12} /></span>
                   </span>
                 )}
               </div>
@@ -930,7 +1097,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       </div>
 
       {/* 4. Table with In-Header Column Filter Popovers */}
-      <div className={styles.tableContainer} ref={tableRef}>
+      <div className={`${styles.tableContainer} ${isSearchLoading ? styles.tableContainerLoading : ""}`} ref={tableRef}>
         <div className={styles.tableWrapper}>
           <table className={styles.table}>
             <thead>
@@ -1071,7 +1238,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         {getPriorityIcon(ticket.priority)}
-                        <span style={{ fontSize: '0.8rem' }}>{ticket.priority}</span>
+                        <span style={{ fontSize: '0.8rem' }}>{getPriorityLabel(ticket.priority, priorities)}</span>
                       </div>
                     </td>
                     <td>
@@ -1135,7 +1302,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                   <div className={styles.mobileCardStatusGroup}>
                     <div className={styles.mobilePriorityBadge}>
                       {getPriorityIcon(ticket.priority)}
-                      <span>{ticket.priority}</span>
+                      <span>{getPriorityLabel(ticket.priority, priorities)}</span>
                     </div>
                     <span className={`${styles.statusBadge} ${getStatusClass(ticket.status)}`}>
                       {ticket.status}

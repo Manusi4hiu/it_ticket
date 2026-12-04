@@ -8,7 +8,7 @@
  */
 
 import { useState, useEffect, useRef } from "react";
-import { Form, useLoaderData, useActionData } from "react-router";
+import { Form, useLoaderData, useActionData, useNavigation } from "react-router";
 import type { Route } from "./+types/route";
 import { Button } from "~/components/ui/button/button";
 import { Input } from "~/components/ui/input/input";
@@ -35,28 +35,31 @@ export async function action({ request }: Route.ActionArgs) {
         const intent = formData.get("intent");
 
         if (intent === "create") {
-            const name = formData.get("name") as string;
-            const code = formData.get("code") as string;
-            const description = formData.get("description") as string;
+            const name = ((formData.get("name") as string) || "").trim();
+            const code = ((formData.get("code") as string) || "").trim();
+            const description = ((formData.get("description") as string) || "").trim() || null;
+            const isActive = formData.get("isActive") === "true";
 
             if (!name) return Response.json({ error: "Department name is required" }, { status: 400 });
+            if (!code) return Response.json({ error: "Department code prefix is required" }, { status: 400 });
 
-            const response = await settingsApi.createDepartment({ name, code, description, isActive: true });
-            if (!response.success) return Response.json({ error: response.error }, { status: 400 });
+            const response = await settingsApi.createDepartment({ name, code, description, isActive });
+            if (!response.success) return Response.json({ error: response.error || "Failed to create department" }, { status: 400 });
             return Response.json({ success: true }, { status: 200 });
         }
 
         if (intent === "update") {
             const id = formData.get("id") as string;
-            const name = formData.get("name") as string;
-            const code = formData.get("code") as string;
-            const description = formData.get("description") as string;
+            const name = ((formData.get("name") as string) || "").trim();
+            const code = ((formData.get("code") as string) || "").trim();
+            const description = ((formData.get("description") as string) || "").trim() || null;
             const isActive = formData.get("isActive") === "true";
 
             if (!id || !name) return Response.json({ error: "ID and Name are required" }, { status: 400 });
+            if (!code) return Response.json({ error: "Department code prefix is required" }, { status: 400 });
 
             const response = await settingsApi.updateDepartment(id, { name, code, description, isActive });
-            if (!response.success) return Response.json({ error: response.error }, { status: 400 });
+            if (!response.success) return Response.json({ error: response.error || "Failed to update department" }, { status: 400 });
             return Response.json({ success: true }, { status: 200 });
         }
 
@@ -74,6 +77,7 @@ export async function action({ request }: Route.ActionArgs) {
 export default function DepartmentsSettings() {
     const { initialDepartments } = useLoaderData() as { initialDepartments: Department[] };
     const actionData = useActionData() as { error?: string; success?: boolean } | undefined;
+    const navigation = useNavigation();
     
     const [displayedDepartments, setDisplayedDepartments] = useState<Department[]>(initialDepartments);
     const [page, setPage] = useState(1);
@@ -81,15 +85,32 @@ export default function DepartmentsSettings() {
     const [loading, setLoading] = useState(false);
     const [isDialogOpen, setIsDialogOpen] = useState(false);
     const [editingDepartment, setEditingDepartment] = useState<Department | null>(null);
+    const [dialogError, setDialogError] = useState<string | null>(null);
+    const modalSubmittingRef = useRef(false);
+    const isModalSubmitting = navigation.state === "submitting" && modalSubmittingRef.current;
     const containerRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (navigation.state === "idle" && modalSubmittingRef.current) {
+            modalSubmittingRef.current = false;
+            if (actionData?.success) {
+                setDialogError(null);
+                setIsDialogOpen(false);
+            } else if (actionData?.error) {
+                setDialogError(actionData.error);
+            }
+        }
+    }, [navigation.state, actionData]);
 
     const openCreateDialog = () => {
         setEditingDepartment(null);
+        setDialogError(null);
         setIsDialogOpen(true);
     };
 
     const openEditDialog = (department: Department) => {
         setEditingDepartment(department);
+        setDialogError(null);
         setIsDialogOpen(true);
     };
 
@@ -162,7 +183,7 @@ export default function DepartmentsSettings() {
                 </div>
             </div>
 
-            {actionData?.error && (
+            {actionData?.error && !isDialogOpen && (
                 <Alert variant="destructive" style={{ marginBottom: 16 }}>
                     <AlertDescription>{actionData.error}</AlertDescription>
                 </Alert>
@@ -318,39 +339,73 @@ export default function DepartmentsSettings() {
                 </CardContent>
             </Card>
 
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+            <Dialog
+                open={isDialogOpen}
+                onOpenChange={(open) => {
+                    setIsDialogOpen(open);
+                    if (!open) {
+                        setDialogError(null);
+                        modalSubmittingRef.current = false;
+                    }
+                }}
+            >
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{editingDepartment ? 'Edit Department' : 'Create Department'}</DialogTitle>
                     </DialogHeader>
-                    <Form method="post" onSubmit={() => setIsDialogOpen(false)}>
+                    <Form
+                        key={editingDepartment ? `edit-${editingDepartment.id}` : 'create'}
+                        method="post"
+                        onSubmit={(e) => {
+                            const formData = new FormData(e.currentTarget);
+                            const rawName = ((formData.get("name") as string) || "").trim();
+                            const rawCode = ((formData.get("code") as string) || "").trim();
+                            if (!rawName) {
+                                e.preventDefault();
+                                setDialogError("Department name is required");
+                                return;
+                            }
+                            if (!rawCode) {
+                                e.preventDefault();
+                                setDialogError("Department code prefix is required");
+                                return;
+                            }
+                            setDialogError(null);
+                            modalSubmittingRef.current = true;
+                        }}
+                    >
                         <input type="hidden" name="intent" value={editingDepartment ? "update" : "create"} />
                         {editingDepartment && <input type="hidden" name="id" value={editingDepartment.id} />}
-                        {editingDepartment && <input type="hidden" name="isActive" value={String(editingDepartment.isActive)} />}
 
                     <div className={styles.modalContent}>
+                        {dialogError && (
+                            <Alert variant="destructive" style={{ marginBottom: 14 }}>
+                                <AlertDescription>{dialogError}</AlertDescription>
+                            </Alert>
+                        )}
                         <div className={styles.formGrid}>
                             <div className={`${styles.formFullWidth} space-y-2`}>
-                                <Label htmlFor="name">Name</Label>
+                                <Label htmlFor="name">Name *</Label>
                                 <Input
                                     id="name"
                                     name="name"
-                                    defaultValue={editingDepartment?.name}
+                                    defaultValue={editingDepartment?.name ?? ""}
                                     placeholder="e.g. Information Technology"
                                     required
                                 />
                             </div>
                             <div className={`${styles.formFullWidth} space-y-2`}>
-                                <Label htmlFor="code">Code (ID Prefix)</Label>
+                                <Label htmlFor="code">Code (ID Prefix) *</Label>
                                 <Input
                                     id="code"
                                     name="code"
-                                    defaultValue={editingDepartment?.code}
+                                    defaultValue={editingDepartment?.code ?? ""}
                                     placeholder="e.g. IT"
                                     maxLength={10}
+                                    required
                                 />
                                 <p style={{ fontSize: '0.75rem', color: 'var(--color-neutral-9)' }}>
-                                    This code will be used as a prefix for ticket IDs (e.g., IT-001).
+                                    Required. Used as a prefix for ticket IDs (e.g., IT-001).
                                 </p>
                             </div>
                             <div className={`${styles.formFullWidth} space-y-2`}>
@@ -358,15 +413,30 @@ export default function DepartmentsSettings() {
                                 <Input
                                     id="description"
                                     name="description"
-                                    defaultValue={editingDepartment?.description}
+                                    defaultValue={editingDepartment?.description ?? ""}
                                 />
+                            </div>
+                            <div className={`${styles.formFullWidth}`} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                                <input
+                                    type="checkbox"
+                                    id="isActive"
+                                    name="isActive"
+                                    value="true"
+                                    defaultChecked={editingDepartment ? editingDepartment.isActive !== false : true}
+                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
+                                />
+                                <Label htmlFor="isActive" style={{ cursor: 'pointer', margin: 0, fontWeight: 500 }}>
+                                    Active Status
+                                </Label>
                             </div>
                         </div>
                     </div>
 
                         <DialogFooter>
-                            <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
-                            <Button type="submit">{editingDepartment ? 'Save Changes' : 'Create'}</Button>
+                            <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)} disabled={isModalSubmitting}>Cancel</Button>
+                            <Button type="submit" disabled={isModalSubmitting}>
+                                {isModalSubmitting ? 'Saving...' : (editingDepartment ? 'Save Changes' : 'Create')}
+                            </Button>
                         </DialogFooter>
                     </Form>
                 </DialogContent>

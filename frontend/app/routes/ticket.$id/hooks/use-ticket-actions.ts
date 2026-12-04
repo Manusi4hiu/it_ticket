@@ -532,8 +532,7 @@ export function useTicketActions({
       !ticket?.resolutionSummary;
 
     if (isResolvingWithoutSummary) {
-      setResolveCategory("");
-      setShowResolveDialog(true);
+      openResolveFormState();
       return;
     }
 
@@ -603,25 +602,7 @@ export function useTicketActions({
   // Handlers — Resolve Dialog
   // ─────────────────────────────────────────────
 
-  const handleOpenResolveDialog = () => {
-    if (ticket?.assignedTo && ticket.assignedTo !== currentUser?.name) {
-      toast({
-        title: "Wait a moment",
-        description: "Only the assigned staff can resolve this ticket.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!ticket?.assignedTo) {
-      toast({
-        title: "Assignment Required",
-        description: "Please assign this ticket to yourself before resolving it.",
-        variant: "destructive",
-      });
-      setStatus(ticket.status);
-      return;
-    }
-
+  const openResolveFormState = () => {
     setResolutionError("");
     setResolutionSummary("");
     setResolutionImage(null);
@@ -631,7 +612,50 @@ export function useTicketActions({
     setShowResolveDialog(true);
   };
 
+  const handleResolveCategoryChange = (value: string) => {
+    setResolveCategory(value);
+    if (value.trim() && resolveCategoryError) {
+      setResolveCategoryError("");
+    }
+  };
+
+  const handleOpenResolveDialog = () => {
+    const hasAssignee = Boolean(ticket?.assignedToId || ticket?.assignedTo);
+    const isOwner =
+      hasAssignee &&
+      (ticket?.assignedToId != null && currentUser?.id != null
+        ? String(ticket.assignedToId) === String(currentUser.id)
+        : ticket?.assignedTo === currentUser?.name);
+
+    if (hasAssignee && !isAdmin && !isOwner) {
+      toast({
+        title: "Wait a moment",
+        description: "Only the assigned staff or an Administrator can resolve this ticket.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (!hasAssignee) {
+      toast({
+        title: "Assignment Required",
+        description: "Please assign this ticket to yourself before resolving it.",
+        variant: "destructive",
+      });
+      setStatus(ticket.status);
+      return;
+    }
+
+    openResolveFormState();
+  };
+
   const handleSubmitResolution = async () => {
+    setResolveCategoryError("");
+    setResolutionError("");
+
+    if (!resolveCategory || !resolveCategory.trim()) {
+      setResolveCategoryError("Category is required");
+      return;
+    }
     if (resolveDate) {
       const validation = validateWorkingHoursDateTime(resolveDate, holidays);
       if (!validation.valid) {
@@ -663,7 +687,10 @@ export function useTicketActions({
         // Update category if changed
         let final = updated;
         if (resolveCategory && resolveCategory !== updated.category) {
-          const catUpdated = await updateTicket(String(ticket.id), { category: resolveCategory });
+          const catUpdated = await updateTicket(String(ticket.id), {
+            category: resolveCategory,
+            reason: resolutionSummary,
+          });
           if (catUpdated) final = catUpdated;
         }
 
@@ -893,7 +920,7 @@ export function useTicketActions({
     resolutionImage, setResolutionImage,
     handleResolutionImageChange,
     handleClearResolutionImage,
-    resolveCategory, setResolveCategory,
+    resolveCategory, setResolveCategory: handleResolveCategoryChange,
     resolveCategoryError, setResolveCategoryError,
     isEditingResolvedAt, setIsEditingResolvedAt,
     editResolvedAtValue, setEditResolvedAtValue,

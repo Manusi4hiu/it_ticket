@@ -7,8 +7,8 @@
  * @module settings/priorities
  */
 
-import { useState } from "react";
-import { Form, useLoaderData, useActionData } from "react-router";
+import { useState, useEffect, useRef } from "react";
+import { Form, useLoaderData, useActionData, useNavigation } from "react-router";
 import type { Route } from "./+types/route";
 import { Button } from "~/components/ui/button/button";
 import { Input } from "~/components/ui/input/input";
@@ -34,39 +34,40 @@ export async function action({ request }: Route.ActionArgs) {
         const formData = await request.formData();
         const intent = formData.get("intent");
 
-        if (intent === "create") {
-            const name = formData.get("name") as string;
-            const slaHours = parseInt(formData.get("slaHours") as string);
-            const responseTimeMinutes = parseInt(formData.get("responseTimeMinutes") as string);
-            const level = parseInt(formData.get("level") as string);
-            const color = formData.get("color") as string;
-            const description = formData.get("description") as string;
-
-            if (!name) return Response.json({ error: "Name is required" }, { status: 400 });
-
-            const response = await settingsApi.createPriority({
-                name, slaHours, responseTimeMinutes, level, color, description, isActive: true
-            });
-            if (!response.success) return Response.json({ error: response.error }, { status: 400 });
-            return Response.json({ success: true }, { status: 200 });
-        }
-
-        if (intent === "update") {
+        if (intent === "create" || intent === "update") {
             const id = formData.get("id") as string;
-            const name = formData.get("name") as string;
-            const slaHours = parseInt(formData.get("slaHours") as string);
-            const responseTimeMinutes = parseInt(formData.get("responseTimeMinutes") as string);
-            const level = parseInt(formData.get("level") as string);
-            const color = formData.get("color") as string;
-            const description = formData.get("description") as string;
+            const name = ((formData.get("name") as string) || "").trim();
+            const slaHours = Number.parseInt((formData.get("slaHours") as string) || "", 10);
+            const responseTimeMinutes = Number.parseInt((formData.get("responseTimeMinutes") as string) || "", 10);
+            const level = Number.parseInt((formData.get("level") as string) || "", 10);
+            const color = ((formData.get("color") as string) || "").trim() || "#3b82f6";
+            const description = ((formData.get("description") as string) || "").trim();
             const isActive = formData.get("isActive") === "true";
 
-            if (!id || !name) return Response.json({ error: "ID and Name are required" }, { status: 400 });
+            if (intent === "update" && !id) {
+                return Response.json({ error: "Priority ID is required" }, { status: 400 });
+            }
+            if (!name) {
+                return Response.json({ error: "Name is required" }, { status: 400 });
+            }
+            if (!Number.isFinite(level) || level < 1) {
+                return Response.json({ error: "Level must be a positive integer (>= 1)" }, { status: 400 });
+            }
+            if (!Number.isFinite(slaHours) || slaHours < 1) {
+                return Response.json({ error: "SLA Resolution (Hours) must be >= 1" }, { status: 400 });
+            }
+            if (!Number.isFinite(responseTimeMinutes) || responseTimeMinutes < 1) {
+                return Response.json({ error: "SLA Response (Minutes) must be >= 1" }, { status: 400 });
+            }
 
-            const response = await settingsApi.updatePriority(id, {
-                name, slaHours, responseTimeMinutes, level, color, description, isActive
-            });
-            if (!response.success) return Response.json({ error: response.error }, { status: 400 });
+            const payload = {
+                name, slaHours, responseTimeMinutes, level, color, description, isActive,
+            };
+            const response =
+                intent === "create"
+                    ? await settingsApi.createPriority(payload)
+                    : await settingsApi.updatePriority(id, payload);
+            if (!response.success) return Response.json({ error: response.error || "Failed to save priority" }, { status: 400 });
             return Response.json({ success: true }, { status: 200 });
         }
 
@@ -84,21 +85,41 @@ export async function action({ request }: Route.ActionArgs) {
 export default function PrioritiesSettings() {
     const { priorities } = useLoaderData() as { priorities: Priority[] };
     const actionData = useActionData() as { error?: string; success?: boolean } | undefined;
+    const navigation = useNavigation();
     const [selectedColor, setSelectedColor] = useState("#3b82f6");
     const [isDialogOpen, setIsDialogOpen] = useState(false);
     const [editingPriority, setEditingPriority] = useState<Priority | null>(null);
+    const [dialogError, setDialogError] = useState<string | null>(null);
+    const modalSubmittingRef = useRef(false);
+    const isModalSubmitting = navigation.state === "submitting" && modalSubmittingRef.current;
+
+    useEffect(() => {
+        if (navigation.state === "idle" && modalSubmittingRef.current) {
+            modalSubmittingRef.current = false;
+            if (actionData?.success) {
+                setDialogError(null);
+                setIsDialogOpen(false);
+            } else if (actionData?.error) {
+                setDialogError(actionData.error);
+            }
+        }
+    }, [navigation.state, actionData]);
 
     const openCreateDialog = () => {
         setEditingPriority(null);
         setSelectedColor("#3b82f6");
+        setDialogError(null);
         setIsDialogOpen(true);
     };
 
     const openEditDialog = (priority: Priority) => {
         setEditingPriority(priority);
-        setSelectedColor(priority.color);
+        setSelectedColor(priority.color || "#3b82f6");
+        setDialogError(null);
         setIsDialogOpen(true);
     };
+
+    const safePickerColor = /^#[0-9A-Fa-f]{6}$/.test(selectedColor) ? selectedColor : "#3b82f6";
 
     return (
         <div>
@@ -115,7 +136,7 @@ export default function PrioritiesSettings() {
                 </div>
             </div>
 
-            {actionData?.error && (
+            {actionData?.error && !isDialogOpen && (
                 <Alert variant="destructive" style={{ marginBottom: 16 }}>
                     <AlertDescription>{actionData.error}</AlertDescription>
                 </Alert>
@@ -141,6 +162,7 @@ export default function PrioritiesSettings() {
                                                     <th>SLA (Hours)</th>
                                                     <th>Resp. (Minutes)</th>
                                                     <th>Color</th>
+                                                    <th>Status</th>
                                                     <th>Description</th>
                                                     <th>Actions</th>
                                                 </tr>
@@ -187,8 +209,13 @@ export default function PrioritiesSettings() {
                                                                     border: '2px solid rgba(255, 255, 255, 0.1)',
                                                                     boxShadow: `0 0 10px ${priority.color}40`
                                                                 }} />
-                                                                <code className={styles.code} style={{ fontSize: '0.75rem' }}>{priority.color.toUpperCase()}</code>
+                                                                <code className={styles.code} style={{ fontSize: '0.75rem' }}>{(priority.color || '#3b82f6').toUpperCase()}</code>
                                                             </div>
+                                                        </td>
+                                                        <td>
+                                                            <span className={priority.isActive !== false ? styles.statusActive : styles.statusInactive}>
+                                                                {priority.isActive !== false ? 'Active' : 'Inactive'}
+                                                            </span>
                                                         </td>
                                                         <td>{priority.description || '-'}</td>
                                                         <td>
@@ -255,10 +282,13 @@ export default function PrioritiesSettings() {
                                                 }}>
                                                     <Flag size={15} color={priority.color} fill={`${priority.color}40`} />
                                                 </div>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
                                                     <span className={styles.settingCardTitle}>{priority.name}</span>
                                                     <span style={{ fontSize: '0.72rem', color: '#94a3b8', background: 'rgba(255,255,255,0.06)', padding: '1px 6px', borderRadius: 4 }}>
                                                         Lvl {priority.level}
+                                                    </span>
+                                                    <span className={priority.isActive !== false ? styles.statusActive : styles.statusInactive} style={{ fontSize: '0.7rem' }}>
+                                                        ● {priority.isActive !== false ? 'Active' : 'Inactive'}
                                                     </span>
                                                 </div>
                                             </div>
@@ -339,16 +369,37 @@ export default function PrioritiesSettings() {
                 </CardContent>
             </Card>
 
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+            <Dialog
+                open={isDialogOpen}
+                onOpenChange={(open) => {
+                    setIsDialogOpen(open);
+                    if (!open) {
+                        setDialogError(null);
+                        modalSubmittingRef.current = false;
+                    }
+                }}
+            >
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{editingPriority ? 'Edit Priority' : 'Create Priority'}</DialogTitle>
                     </DialogHeader>
-                    <Form method="post" onSubmit={() => setIsDialogOpen(false)}>
+                    <Form
+                        key={editingPriority?.id || 'new'}
+                        method="post"
+                        onSubmit={() => {
+                            setDialogError(null);
+                            modalSubmittingRef.current = true;
+                        }}
+                    >
                         <input type="hidden" name="intent" value={editingPriority ? "update" : "create"} />
                         {editingPriority && <input type="hidden" name="id" value={editingPriority.id} />}
 
-                    <div className={styles.modalContent} key={editingPriority?.id || 'new'}>
+                    <div className={styles.modalContent}>
+                        {dialogError && (
+                            <Alert variant="destructive" style={{ marginBottom: 14 }}>
+                                <AlertDescription>{dialogError}</AlertDescription>
+                            </Alert>
+                        )}
                         <div className={styles.formGrid}>
                             <div className="space-y-2">
                                 <Label htmlFor="name">Name</Label>
@@ -375,7 +426,7 @@ export default function PrioritiesSettings() {
                                         id="color" 
                                         name="color" 
                                         type="color" 
-                                        value={selectedColor} 
+                                        value={safePickerColor} 
                                         onChange={(e) => setSelectedColor(e.target.value)}
                                         style={{ width: 60, padding: 2, height: 40 }} 
                                     />
@@ -383,7 +434,9 @@ export default function PrioritiesSettings() {
                                         id="colorText" 
                                         value={selectedColor} 
                                         onChange={(e) => setSelectedColor(e.target.value)}
-                                        placeholder="#000000" 
+                                        pattern="^#[0-9A-Fa-f]{6}$"
+                                        title="Use 6-digit hex color, e.g. #3B82F6"
+                                        placeholder="#3B82F6" 
                                     />
                                 </div>
                             </div>
@@ -399,16 +452,19 @@ export default function PrioritiesSettings() {
                                     id="isActive" 
                                     name="isActive" 
                                     value="true"
-                                    defaultChecked={editingPriority ? editingPriority.isActive : true}
+                                    defaultChecked={editingPriority ? editingPriority.isActive !== false : true}
+                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
                                 />
-                                <Label htmlFor="isActive">Active</Label>
+                                <Label htmlFor="isActive" style={{ cursor: 'pointer', margin: 0, fontWeight: 500 }}>Active</Label>
                             </div>
                         </div>
                     </div>
 
                         <DialogFooter>
-                            <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
-                            <Button type="submit">{editingPriority ? 'Save Changes' : 'Create'}</Button>
+                            <Button type="button" variant="outline" disabled={isModalSubmitting} onClick={() => setIsDialogOpen(false)}>Cancel</Button>
+                            <Button type="submit" disabled={isModalSubmitting}>
+                                {isModalSubmitting ? 'Saving...' : editingPriority ? 'Save Changes' : 'Create'}
+                            </Button>
                         </DialogFooter>
                     </Form>
                 </DialogContent>

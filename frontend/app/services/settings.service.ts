@@ -467,9 +467,9 @@ export interface Department {
 
     name: string;
 
-    code?: string;
+    code: string;
 
-    description?: string;
+    description?: string | null;
 
     isActive: boolean;
 

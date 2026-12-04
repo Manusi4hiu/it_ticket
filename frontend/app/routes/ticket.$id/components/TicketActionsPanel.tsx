@@ -30,7 +30,7 @@ import {
 import { Badge } from "~/components/ui/badge/badge";
 import type { Agent, Ticket } from "~/services/ticket.service";
 import type { Priority, Category, Status } from "~/services/settings.service";
-import { sortStatusesByWorkflow, canTakeTicket } from "~/utils/ticket-ui";
+import { getSelectableStatusesForTicket, canTakeTicket, getPriorityBadgeStyle, getPriorityClass, getPriorityLabel, isTopLevelPriority } from "~/utils/ticket-ui";
 import type { CurrentUser } from "../types";
 import styles from "../style.module.css";
 
@@ -131,7 +131,12 @@ export function TicketActionsPanel({
   const [collabSelectKey, setCollabSelectKey] = useState(0);
 
   const canEditCollaborator =
-    (isAdministrator || isTicketOwner || assignedTo === currentUser?.name) && !isManagement;
+    (isAdministrator ||
+      isTicketOwner ||
+      (ticket.assignedToId != null && currentUser?.id != null
+        ? String(ticket.assignedToId) === String(currentUser.id)
+        : assignedTo === currentUser?.name)) &&
+    !isManagement;
 
   // Otoritas mengubah tiket: hanya Admin, pemilik/pengerja tiket saat ini,
   // atau tiket yang belum dipegang siapa pun (assignedTo kosong).
@@ -139,6 +144,15 @@ export function TicketActionsPanel({
   const canEditTicket =
     !isManagement &&
     (isAdministrator || isTicketOwner || !ticket.assignedTo);
+
+  const hasAssignee = Boolean(ticket?.assignedToId || ticket?.assignedTo);
+  const canResolveTicket =
+    hasAssignee &&
+    (isAdministrator ||
+      isTicketOwner ||
+      (ticket?.assignedToId != null && currentUser?.id != null
+        ? String(ticket.assignedToId) === String(currentUser.id)
+        : ticket?.assignedTo === currentUser?.name));
 
   return (
     <div className={styles.section}>
@@ -166,13 +180,7 @@ export function TicketActionsPanel({
                 {/* Tiket yang pernah diambil / di-assign / bukan New TIDAK bisa
                     kembali ke status default "New" — LOCK by backend,
                     opsi New disembunyikan dari dropdown */}
-                {sortStatusesByWorkflow(statuses)
-                  .filter((s) => {
-                    const isNewStatus = s.isDefault || s.name.toLowerCase() === "new" || s.filterGroup === "new";
-                    const isLockedFromNew = Boolean(ticket.takenAt || ticket.assignedToId || ticket.status.toLowerCase() !== "new");
-                    return !(isLockedFromNew && isNewStatus);
-                  })
-                  .map((s) => (
+                {getSelectableStatusesForTicket(statuses, ticket).map((s) => (
                     <SelectItem key={s.id} value={s.name}>
                       {s.name}
                     </SelectItem>
@@ -201,29 +209,25 @@ export function TicketActionsPanel({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {priorities.map((p) => (
-                    <SelectItem key={p.id} value={p.name.toLowerCase()}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
+                  {priorities
+                    .filter((p) => p.isActive !== false || p.name.toLowerCase() === priority.toLowerCase())
+                    .map((p) => (
+                      <SelectItem key={p.id} value={p.name.toLowerCase()}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             ) : (
               <div className={styles.priorityContainer}>
                 <span
-                  className={`${styles.priorityBadge} ${
-                    styles[
-                      `priority${
-                        ticket.priority.charAt(0).toUpperCase() +
-                        ticket.priority.slice(1)
-                      }`
-                    ] || ""
-                  }`}
+                  className={`${styles.priorityBadge} ${getPriorityClass(ticket.priority, styles, priorities)}`}
+                  style={getPriorityBadgeStyle(ticket.priority, priorities)}
                 >
-                  {ticket.priority === "critical" && (
+                  {isTopLevelPriority(ticket.priority, priorities) && (
                     <ArrowUpCircle style={{ width: "14px", height: "14px", marginRight: "6px" }} />
                   )}
-                  {ticket.priority}
+                  {getPriorityLabel(ticket.priority, priorities)}
                 </span>
               </div>
             )}
@@ -461,11 +465,7 @@ export function TicketActionsPanel({
                 onClick={onOpenResolveDialog}
                 variant="default"
                 className={styles.resolveButton}
-                disabled={
-                  !ticket?.assignedTo ||
-                  ticket?.assignedTo !== currentUser?.name ||
-                  isResolved
-                }
+                disabled={!canResolveTicket || isResolved}
               >
                 <CheckCircle />
                 {isResolved ? "Ticket Resolved" : "Mark as Resolved"}

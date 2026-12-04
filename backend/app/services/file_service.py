@@ -43,3 +43,51 @@ class FileService:
         file_storage.save(image_path)
         
         return f"/static/uploads/{folder}/{new_filename}"
+
+    @staticmethod
+    def delete_file(file_url):
+        """Delete a stored upload file referenced by its relative URL.
+
+        Ignores empty values, external URLs, path-traversal attempts outside
+        `static/uploads`, and already-missing files so callers can clean up
+        safely after DB commits.
+        """
+        if not file_url or not isinstance(file_url, str):
+            return False
+
+        from urllib.parse import urlsplit
+
+        normalized = file_url.strip().replace('\\', '/')
+        parsed = urlsplit(normalized)
+        if parsed.scheme or parsed.netloc:
+            return False
+
+        clean_path = parsed.path
+        if clean_path.startswith('/static/uploads/'):
+            rel_path = clean_path[len('/static/uploads/'):].lstrip('/')
+        elif clean_path.startswith('static/uploads/'):
+            rel_path = clean_path[len('static/uploads/'):].lstrip('/')
+        else:
+            return False
+
+        if not rel_path:
+            return False
+
+        uploads_root = os.path.realpath(os.path.join(current_app.root_path, 'static', 'uploads'))
+        target_path = os.path.realpath(os.path.join(uploads_root, rel_path))
+        try:
+            in_uploads = os.path.commonpath([uploads_root, target_path]) == uploads_root
+        except ValueError:
+            return False
+
+        if not in_uploads or target_path == uploads_root:
+            return False
+
+        if not os.path.isfile(target_path):
+            return False
+
+        try:
+            os.remove(target_path)
+            return True
+        except OSError:
+            return False

@@ -233,34 +233,56 @@ class TicketService:
             ticket.sla_paused_at = None
 
     @staticmethod
-    def calculate_sla_status(sla_deadline, resolved_at=None, sla_paused_at=None, assigned_user=None):
-        """Calculate SLA status based on deadline and resolution time.
-        
-        SLA is frozen (paused) while the assigned staff is on break.
+    def resolve_sla_comparison_time(resolved_at=None, sla_paused_at=None, assigned_user=None, now_utc=None):
+        """Return timezone-aware UTC comparison timestamp for SLA evaluation.
+
+        Precedence:
+        1. `resolved_at` — finished tickets are permanently evaluated at resolution time.
+        2. Active pauses (`sla_paused_at` when Pending, or `break_started_at` when staff is on break) —
+           when both are active, use the earliest timestamp so a later break/pause cannot cause a false breach.
+        3. Current UTC time (`now_utc`).
         """
+        def _to_utc(dt):
+            if dt is None:
+                return None
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+        resolved_aware = _to_utc(resolved_at)
+        if resolved_aware is not None:
+            return resolved_aware
+
+        paused_aware = _to_utc(sla_paused_at)
+        break_aware = None
+        if assigned_user and getattr(assigned_user, 'is_on_break', False) and getattr(assigned_user, 'break_started_at', None):
+            break_aware = _to_utc(assigned_user.break_started_at)
+
+        if paused_aware is not None and break_aware is not None:
+            return min(paused_aware, break_aware)
+        if paused_aware is not None:
+            return paused_aware
+        if break_aware is not None:
+            return break_aware
+
+        return _to_utc(now_utc) or datetime.now(timezone.utc)
+
+    @staticmethod
+    def calculate_sla_status(sla_deadline, resolved_at=None, sla_paused_at=None, assigned_user=None):
+        """Calculate SLA status based on deadline, resolution time, pause state, and staff break."""
         if not sla_deadline:
             return 'good'
-            
+
         # Ensure sla_deadline is timezone-aware
         if sla_deadline.tzinfo is None:
             sla_deadline = sla_deadline.replace(tzinfo=timezone.utc)
-        
-        # Pause SLA bila staff break — gunakan break_started_at sebagai comparison time
-        if assigned_user and assigned_user.is_on_break and assigned_user.break_started_at:
-            comparison_time = assigned_user.break_started_at
-        elif resolved_at:
-            comparison_time = resolved_at
-        elif sla_paused_at:
-            comparison_time = sla_paused_at
-        else:
-            comparison_time = datetime.now(timezone.utc)
-        
-        # Ensure comparison_time is timezone-aware
-        if comparison_time.tzinfo is None:
-            comparison_time = comparison_time.replace(tzinfo=timezone.utc)
-            
+
+        comparison_time = TicketService.resolve_sla_comparison_time(
+            resolved_at=resolved_at,
+            sla_paused_at=sla_paused_at,
+            assigned_user=assigned_user,
+        )
+
         time_remaining = sla_deadline - comparison_time
-        
+
         if time_remaining.total_seconds() < 0:
             return 'breached'
         elif not resolved_at and time_remaining.total_seconds() < 2 * 60 * 60:  # Warning only for active tickets
@@ -286,6 +308,38 @@ class TicketService:
         except Exception as e:
             print(f"Error loading active priorities: {e}")
         return {'critical', 'high', 'medium', 'low'}
+
+    @staticmethod
+    def _resolve_active_priority(raw_priority=None):
+        """Resolve priority ke nama aktif di master Priority (lowercase).
+
+        Menghindari nilai `'medium'` atau `'critical'` hardcoded lolos ketika
+        master priority sudah di-rename/nonaktifkan di Settings.
+        """
+        try:
+            active = (
+                Priority.query
+                .filter(Priority.is_active.isnot(False))
+                .order_by(Priority.level.asc(), Priority.id.asc())
+                .all()
+            )
+            active_names = [
+                str(p.name).strip().lower()
+                for p in active
+                if p.name and str(p.name).strip()
+            ]
+            if active_names:
+                candidate = str(raw_priority or '').strip().lower()
+                if candidate in active_names:
+                    return candidate
+                if 'medium' in active_names:
+                    return 'medium'
+                return active_names[len(active_names) // 2]
+        except Exception as e:
+            print(f"Error resolving active priority: {e}")
+
+        candidate = str(raw_priority or 'medium').strip().lower()
+        return candidate if candidate in {'critical', 'high', 'medium', 'low'} else 'medium'
 
     @staticmethod
     def get_sla_hours_for_ticket(priority_name, category_name=None):
@@ -431,7 +485,7 @@ class TicketService:
         return cur.astimezone(timezone.utc)
 
     @staticmethod
-    def calculate_business_duration_minutes(start_dt, end_dt):
+    def calculate_business_duration_minutes(start_dt, end_dt, working_config=None):
         """Calculate how many business minutes elapsed between start_dt and end_dt."""
         if not start_dt or not end_dt:
             return 0
@@ -446,7 +500,9 @@ class TicketService:
         cur = start_dt.astimezone(wib_tz)
         target = end_dt.astimezone(wib_tz)
 
-        start_h, start_m, end_h, end_m, holidays_set, recurring_holidays_set = _get_working_hours_config()
+        start_h, start_m, end_h, end_m, holidays_set, recurring_holidays_set = (
+            working_config if working_config is not None else _get_working_hours_config()
+        )
         daily_work_mins = (end_h * 60 + end_m) - (start_h * 60 + start_m)
         if daily_work_mins <= 0:
             return int((end_dt - start_dt).total_seconds() / 60)
@@ -581,11 +637,8 @@ class TicketService:
             if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email_clean):
                 raise ValueError("Format email tidak valid")
 
-        # 6. Priority & Category — priority divalidasi ke master aktif
-        # (custom priority dari Settings ikut diterima, bukan cuma 4 default)
-        priority = (data.get('priority') or 'medium').strip().lower()
-        if priority not in TicketService._active_priority_names():
-            priority = 'medium'
+        # 6. Priority & Category — priority divalidasi & fallback ke master aktif
+        priority = TicketService._resolve_active_priority(data.get('priority'))
         category = (data.get('category') or 'Other').strip()
 
         # 7. Mass Assignment Protection for unauthenticated creations
@@ -992,7 +1045,8 @@ class TicketService:
                 ticket.notes.append(TicketNote(
                     ticket_id=ticket.id,
                     content=sanitize_html(
-                        f"<p><strong>Otomatis di-assign ke '{actor.full_name}' saat mengubah status ke '{status}'</strong></p>"
+                        f"<p><strong>Otomatis di-assign ke '{actor.full_name}' saat mengubah status ke '{status}'</strong></p>",
+                        allowed_tags=NOTE_ALLOWED_TAGS,
                     ),
                     author_id=user_id,
                     is_internal=True
@@ -1271,6 +1325,17 @@ class TicketService:
         if not ticket:
             return False
 
+        # Kumpulkan semua URL gambar (lampiran tiket, resolusi, dan catatan)
+        # sebelum object dihapus; penghapusan fisik dijalankan SETELAH commit.
+        candidate_urls = []
+        for url in (ticket.image_url, ticket.resolution_image_url):
+            if url:
+                candidate_urls.append(url)
+        for note in ticket.notes:
+            if note.image_url:
+                candidate_urls.append(note.image_url)
+        image_urls_to_clean = list(dict.fromkeys(candidate_urls))
+
         # Hapus notifikasi terkait dulu — FK notifications.ticket_id tidak
         # cascade, tanpa ini DELETE tiket assigned selalu 500 (B7).
         from app.models.notification import Notification
@@ -1293,6 +1358,20 @@ class TicketService:
 
         db.session.delete(ticket)
         db.session.commit()
+
+        # Bersihkan file gambar fisik hanya jika tidak lagi dipakai oleh tiket/note lain.
+        if image_urls_to_clean:
+            from app.services.file_service import FileService
+            for url in image_urls_to_clean:
+                still_referenced = (
+                    Ticket.query.filter(
+                        (Ticket.image_url == url) | (Ticket.resolution_image_url == url)
+                    ).first() is not None
+                    or TicketNote.query.filter(TicketNote.image_url == url).first() is not None
+                )
+                if not still_referenced:
+                    FileService.delete_file(url)
+
         return True
 
     @staticmethod
@@ -1847,6 +1926,7 @@ class TicketService:
             if user_id:
                 resolved_all_q = resolved_all_q.filter(Ticket.assigned_to_id == user_id)
             resolved_all = resolved_all_q.all()
+        working_config = _get_working_hours_config() if resolved_all else None
         res_times = []
         for t in resolved_all:
             # Akhir: resolved_at, fallback updated_at (Closed/Completed lama tak set
@@ -1858,7 +1938,9 @@ class TicketService:
             if start_time and getattr(start_time, 'tzinfo', None) is not None:
                 start_time = start_time.astimezone(timezone.utc).replace(tzinfo=None)
             if end_time and start_time:
-                biz_mins = TicketService.calculate_business_duration_minutes(start_time, end_time)
+                biz_mins = TicketService.calculate_business_duration_minutes(
+                    start_time, end_time, working_config=working_config
+                )
                 if biz_mins >= 0:
                     res_times.append(biz_mins / 60.0)
         

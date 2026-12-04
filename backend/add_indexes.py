@@ -28,8 +28,15 @@ def add_indexes():
             "CREATE INDEX IF NOT EXISTS ix_tickets_created_at ON tickets (created_at);",
             "CREATE INDEX IF NOT EXISTS ix_tickets_resolved_at ON tickets (resolved_at);",
             
+            # Trigram GIN Indexes for fast prefix/substring ILIKE ticket search
+            "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+            "CREATE INDEX IF NOT EXISTS ix_tickets_code_trgm ON tickets USING GIN (ticket_code gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS ix_tickets_title_trgm ON tickets USING GIN (title gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS ix_tickets_description_trgm ON tickets USING GIN (description gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS ix_tickets_submitter_name_trgm ON tickets USING GIN (submitter_name gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS ix_tickets_submitter_email_trgm ON tickets USING GIN (COALESCE(submitter_email, '') gin_trgm_ops);",
+
             # GIN Index for Full-Text Search
-            # The expression here must match the expression used in routes/tickets.py
             """
             CREATE INDEX IF NOT EXISTS ix_tickets_fts 
             ON tickets USING GIN (

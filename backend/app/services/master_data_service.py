@@ -2,6 +2,8 @@ import re
 
 from datetime import datetime, timedelta, date
 
+from sqlalchemy.exc import IntegrityError
+
 from app import db
 
 from app.models.master_data import Category, Priority, SLAPolicy, Department, Status, BreakSetting, Holiday
@@ -74,6 +76,44 @@ def _infer_filter_group(name, is_default=False):
 
 
 
+def _parse_bool(value, default=True):
+    """Parse boolean value from JSON bool or string flag without truthiness traps."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ('false', '0', 'no', 'off', ''):
+            return False
+        if v in ('true', '1', 'yes', 'on'):
+            return True
+    return bool(value)
+
+
+def _parse_positive_int(value, field_name):
+    """Parse strict integer >= 1; reject None, bool, float, or non-positive values."""
+    if isinstance(value, bool) or value is None or isinstance(value, float):
+        return None, f'{field_name} must be a positive integer'
+    try:
+        parsed = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return None, f'{field_name} must be a positive integer'
+    if parsed < 1:
+        return None, f'{field_name} must be >= 1'
+    return parsed, None
+
+
+def _normalize_department_code(value):
+    """Validate required department code prefix (non-empty, trimmed, max 10 chars)."""
+    cleaned = str(value or '').strip()
+    if not cleaned:
+        return None, 'Department code prefix is required'
+    if len(cleaned) > 10:
+        return None, 'Department code must be 10 characters or less'
+    return cleaned, None
+
+
 class MasterDataService:
 
     # --- Categories ---
@@ -87,71 +127,50 @@ class MasterDataService:
 
 
     @staticmethod
-
     def create_category(data):
-
-        if not data.get('name'):
-
+        name = str(data.get('name') or '').strip()
+        if not name:
             return None, 'Name is required'
 
-        
-
-        if Category.query.filter_by(name=data['name']).first():
-
+        if Category.query.filter(db.func.lower(Category.name) == name.lower()).first():
             return None, 'Category already exists'
 
-            
+        desc = data.get('description')
+        if isinstance(desc, str):
+            desc = desc.strip() or None
 
         category = Category(
-
-            name=data['name'],
-
-            description=data.get('description'),
-
-            is_active=data.get('isActive', True)
-
+            name=name,
+            description=desc,
+            is_active=_parse_bool(data.get('isActive'), default=True)
         )
-
         db.session.add(category)
-
         db.session.commit()
-
         return category, None
 
-    
-
     @staticmethod
-
     def update_category(id, data):
-
         category = Category.query.get(id)
-
         if not category:
-
             return None, 'Category not found'
 
-        
-
         if 'name' in data:
-
-            existing = Category.query.filter_by(name=data['name']).first()
-
+            name = str(data.get('name') or '').strip()
+            if not name:
+                return None, 'Name is required'
+            existing = Category.query.filter(db.func.lower(Category.name) == name.lower()).first()
             if existing and existing.id != category.id:
-
                 return None, 'Category name already exists'
+            category.name = name
 
-            category.name = data['name']
+        if 'description' in data:
+            desc = data.get('description')
+            category.description = (desc.strip() or None) if isinstance(desc, str) else desc
 
-            
-
-        if 'description' in data: category.description = data['description']
-
-        if 'isActive' in data: category.is_active = data['isActive']
-
-        
+        if 'isActive' in data:
+            category.is_active = _parse_bool(data.get('isActive'), default=True)
 
         db.session.commit()
-
         return category, None
 
 
@@ -184,85 +203,103 @@ class MasterDataService:
 
 
     @staticmethod
-
     def create_priority(data):
-
-        if not data.get('name'):
-
+        name = str(data.get('name') or '').strip()
+        if not name:
             return None, 'Name is required'
 
-        
-
-        if Priority.query.filter_by(name=data['name']).first():
-
+        if Priority.query.filter(db.func.lower(Priority.name) == name.lower()).first():
             return None, 'Priority name already exists'
 
-            
+        raw_level = data['level'] if 'level' in data else 5
+        level, err = _parse_positive_int(raw_level, 'level')
+        if err:
+            return None, err
+
+        raw_sla = data['slaHours'] if 'slaHours' in data else 24
+        sla_hours, err = _parse_positive_int(raw_sla, 'slaHours')
+        if err:
+            return None, err
+
+        raw_resp = data['responseTimeMinutes'] if 'responseTimeMinutes' in data else 60
+        response_mins, err = _parse_positive_int(raw_resp, 'responseTimeMinutes')
+        if err:
+            return None, err
+
+        desc = data.get('description')
+        if isinstance(desc, str):
+            desc = desc.strip() or None
+
+        color = str(data.get('color') or '#3b82f6').strip() or '#3b82f6'
 
         priority = Priority(
-
-            name=data['name'],
-
-            level=data.get('level', 5),
-
-            color=data.get('color', '#000000'),
-
-            sla_hours=data.get('slaHours', 24),
-
-            response_time_minutes=data.get('responseTimeMinutes', 60),
-
-            description=data.get('description'),
-
-            is_active=data.get('isActive', True)
-
+            name=name,
+            level=level,
+            color=color,
+            sla_hours=sla_hours,
+            response_time_minutes=response_mins,
+            description=desc,
+            is_active=_parse_bool(data.get('isActive'), default=True)
         )
-
         db.session.add(priority)
-
         db.session.commit()
-
         return priority, None
 
 
 
     @staticmethod
-
     def update_priority(id, data):
-
         priority = Priority.query.get(id)
-
         if not priority:
-
             return None, 'Priority not found'
 
-        
+        old_name = (priority.name or '').strip()
 
         if 'name' in data:
-
-            existing = Priority.query.filter_by(name=data['name']).first()
-
+            name = str(data.get('name') or '').strip()
+            if not name:
+                return None, 'Name is required'
+            existing = Priority.query.filter(db.func.lower(Priority.name) == name.lower()).first()
             if existing and existing.id != priority.id:
-
                 return None, 'Priority name already exists'
+            priority.name = name
 
-            priority.name = data['name']
+            # Cascade rename ke tickets.priority karena kolom masih berbasis string
+            # (mencegah tiket lama tertinggal di nama priority sebelum rename).
+            if old_name and old_name.lower() != name.lower():
+                Ticket.query.filter(
+                    db.func.lower(Ticket.priority) == old_name.lower()
+                ).update({Ticket.priority: name.lower()}, synchronize_session=False)
 
-        if 'level' in data: priority.level = data['level']
+        if 'level' in data:
+            level, err = _parse_positive_int(data.get('level'), 'level')
+            if err:
+                return None, err
+            priority.level = level
 
-        if 'color' in data: priority.color = data['color']
+        if 'color' in data:
+            priority.color = str(data.get('color') or '#3b82f6').strip() or '#3b82f6'
 
-        if 'slaHours' in data: priority.sla_hours = data['slaHours']
+        if 'slaHours' in data:
+            sla_hours, err = _parse_positive_int(data.get('slaHours'), 'slaHours')
+            if err:
+                return None, err
+            priority.sla_hours = sla_hours
 
-        if 'responseTimeMinutes' in data: priority.response_time_minutes = data['responseTimeMinutes']
+        if 'responseTimeMinutes' in data:
+            response_mins, err = _parse_positive_int(data.get('responseTimeMinutes'), 'responseTimeMinutes')
+            if err:
+                return None, err
+            priority.response_time_minutes = response_mins
 
-        if 'description' in data: priority.description = data['description']
+        if 'description' in data:
+            desc = data.get('description')
+            priority.description = (desc.strip() or None) if isinstance(desc, str) else desc
 
-        if 'isActive' in data: priority.is_active = data['isActive']
-
-        
+        if 'isActive' in data:
+            priority.is_active = _parse_bool(data.get('isActive'), default=True)
 
         db.session.commit()
-
         return priority, None
 
 
@@ -384,91 +421,74 @@ class MasterDataService:
 
 
     @staticmethod
-
     def create_department(data):
-
-        if not data.get('name'):
-
+        name = str(data.get('name') or '').strip()
+        if not name:
             return None, 'Name is required'
 
-        
-
-        if Department.query.filter_by(name=data['name']).first():
-
+        if Department.query.filter(db.func.lower(Department.name) == name.lower()).first():
             return None, 'Department name already exists'
 
-        
-
-        if data.get('code') and Department.query.filter_by(code=data['code']).first():
-
+        code, code_err = _normalize_department_code(data.get('code'))
+        if code_err:
+            return None, code_err
+        if code is not None and Department.query.filter(db.func.lower(Department.code) == code.lower()).first():
             return None, 'Department code already exists'
 
-            
+        desc = data.get('description')
+        if isinstance(desc, str):
+            desc = desc.strip() or None
 
         department = Department(
-
-            name=data['name'],
-
-            code=data.get('code'),
-
-            description=data.get('description'),
-
-            is_active=data.get('isActive', True)
-
+            name=name,
+            code=code,
+            description=desc,
+            is_active=_parse_bool(data.get('isActive'), default=True)
         )
-
         db.session.add(department)
-
-        db.session.commit()
-
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return None, 'Department name or code already exists'
         return department, None
 
-
-
     @staticmethod
-
     def update_department(id, data):
-
         department = Department.query.get(id)
-
         if not department:
-
             return None, 'Department not found'
 
-        
-
         if 'name' in data:
-
-            existing = Department.query.filter_by(name=data['name']).first()
-
+            name = str(data.get('name') or '').strip()
+            if not name:
+                return None, 'Name is required'
+            existing = Department.query.filter(db.func.lower(Department.name) == name.lower()).first()
             if existing and existing.id != department.id:
-
                 return None, 'Department name already exists'
-
-            department.name = data['name']
-
-        
+            department.name = name
 
         if 'code' in data:
+            code, code_err = _normalize_department_code(data.get('code'))
+            if code_err:
+                return None, code_err
+            if code is not None:
+                existing = Department.query.filter(db.func.lower(Department.code) == code.lower()).first()
+                if existing and existing.id != department.id:
+                    return None, 'Department code already exists'
+            department.code = code
 
-            existing = Department.query.filter_by(code=data['code']).first()
+        if 'description' in data:
+            desc = data.get('description')
+            department.description = (desc.strip() or None) if isinstance(desc, str) else desc
+        if 'isActive' in data:
+            department.is_active = _parse_bool(data.get('isActive'), default=True)
 
-            if existing and existing.id != department.id:
-
-                return None, 'Department code already exists'
-
-            department.code = data['code']
-
-            
-
-        if 'description' in data: department.description = data['description']
-
-        if 'isActive' in data: department.is_active = data['isActive']
-
-        
-
-        db.session.commit()
-
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return None, 'Department name or code already exists'
         return department, None
 
 
@@ -697,7 +717,10 @@ class MasterDataService:
 
     def get_break_setting():
 
-        setting = BreakSetting.query.filter_by(name='Default').first()
+        from app import db as _db
+        setting = BreakSetting.query.filter(
+            _db.func.lower(BreakSetting.name) == 'default'
+        ).first() or BreakSetting.query.first()
 
         if not setting:
 
@@ -863,6 +886,18 @@ class MasterDataService:
 
 
 
+        if setting.max_break_minutes and setting.daily_max_minutes:
+            if setting.max_break_minutes > setting.daily_max_minutes:
+                return None, 'Maks. sesi istirahat tidak boleh melebihi batas harian'
+
+        if setting.daily_max_minutes and setting.weekly_max_minutes:
+            if setting.daily_max_minutes > setting.weekly_max_minutes:
+                return None, 'Batas harian tidak boleh melebihi batas mingguan'
+
+        if setting.weekly_max_minutes and setting.monthly_max_minutes:
+            if setting.weekly_max_minutes > setting.monthly_max_minutes:
+                return None, 'Batas mingguan tidak boleh melebihi batas bulanan'
+
         if 'autoEndOnShiftEnd' in data or 'auto_end_on_shift_end' in data:
 
             val = data.get('autoEndOnShiftEnd') if 'autoEndOnShiftEnd' in data else data.get('auto_end_on_shift_end')
@@ -934,6 +969,9 @@ class MasterDataService:
         """Persist current holidays in database to local JSON file for project backup."""
         import os
         import json
+        from flask import current_app, has_app_context
+        if has_app_context() and current_app.config.get('TESTING'):
+            return
         try:
             all_holidays = Holiday.query.order_by(Holiday.holiday_date.asc()).all()
             data_dir = os.path.join(os.path.dirname(__file__), '..', 'data')
@@ -1155,8 +1193,10 @@ class MasterDataService:
 
 
         if end_date < start_date:
-
             return None, 'End date cannot be earlier than start date'
+
+        if (end_date - start_date).days > 365:
+            return None, 'Rentang tanggal maksimal 366 hari (1 tahun)'
 
 
 
@@ -1220,11 +1260,9 @@ class MasterDataService:
                 created_holidays.append(h)
 
             else:
-
                 existing.name = name
-
                 existing.is_recurring = is_recurring
-
+                existing.is_active = is_active
                 created_holidays.append(existing)
 
             cur += timedelta(days=1)
@@ -1247,9 +1285,11 @@ class MasterDataService:
 
             return None, 'Holiday not found'
 
-        if 'name' in data and data['name']:
-
-            holiday.name = str(data['name']).strip()
+        if 'name' in data:
+            clean_name = str(data.get('name') or '').strip()
+            if not clean_name:
+                return None, 'Name is required'
+            holiday.name = clean_name
 
         holiday_date_str = data.get('holidayDate') or data.get('holiday_date')
 

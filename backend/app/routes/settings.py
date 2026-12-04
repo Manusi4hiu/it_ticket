@@ -280,7 +280,7 @@ def update_department(id):
 
     if error:
 
-        return jsonify({'success': False, 'error': error}), 400 if 'exists' in error else 404
+        return jsonify({'success': False, 'error': error}), 400 if error != 'Department not found' else 404
 
     return jsonify({'success': True, 'data': department.to_dict()})
 

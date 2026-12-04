@@ -1,3 +1,4 @@
+import html
 from datetime import datetime, time, timedelta, timezone
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity, verify_jwt_in_request
@@ -20,6 +21,73 @@ tickets_bp = Blueprint('tickets', __name__)
 def _clean_ticket_lookup_id(ticket_id):
     """Trim whitespace and strip leading '#' prefix from ticket lookup input."""
     return str(ticket_id or '').strip().lstrip('#').strip()
+
+
+def _escape_like(value):
+    """Escape LIKE/ILIKE wildcard characters (\\, %, _) for literal matching."""
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def _tokenize_search(raw_search, max_tokens=8):
+    """Trim and extract bounded case-insensitively unique search tokens."""
+    clean = str(raw_search or '').strip()
+    if not clean:
+        return '', []
+    tokens = []
+    seen = set()
+    for part in clean.split():
+        lowered = part.lower()
+        if lowered not in seen:
+            seen.add(lowered)
+            tokens.append(part)
+            if len(tokens) >= max_tokens:
+                break
+    return clean, tokens
+
+
+def _build_token_predicate(token):
+    """Match a single token (prefix/substring) across ticket code, title, description, and submitter."""
+    variants = [token]
+    html_variant = html.escape(token, quote=False)
+    if html_variant != token:
+        variants.append(html_variant)
+
+    clauses = []
+    for variant in variants:
+        escaped = _escape_like(variant)
+        pattern = f"%{escaped}%"
+        code_term = variant[1:] if variant.startswith('#') and len(variant) > 1 else variant
+        code_pattern = f"%{_escape_like(code_term)}%" if code_term else pattern
+        clauses.extend([
+            Ticket.ticket_code.ilike(code_pattern, escape='\\'),
+            Ticket.title.ilike(pattern, escape='\\'),
+            Ticket.description.ilike(pattern, escape='\\'),
+            Ticket.submitter_name.ilike(pattern, escape='\\'),
+            db.func.coalesce(Ticket.submitter_email, '').ilike(pattern, escape='\\'),
+        ])
+    return db.or_(*clauses)
+
+
+def _build_search_relevance_order(clean_search, tokens):
+    """Rank exact ticket code and title hits ahead of submitter/description matches."""
+    code_term = clean_search[1:].strip() if clean_search.startswith('#') else clean_search
+    escaped_full = _escape_like(clean_search)
+    full_pattern = f"%{escaped_full}%"
+    prefix_pattern = f"{escaped_full}%"
+    code_pattern = f"%{_escape_like(code_term)}%" if code_term else full_pattern
+    all_tokens_in_title = db.and_(
+        *[Ticket.title.ilike(f"%{_escape_like(tok)}%", escape='\\') for tok in tokens]
+    )
+
+    return case(
+        (db.func.lower(Ticket.ticket_code) == code_term.lower(), 0),
+        (Ticket.title.ilike(prefix_pattern, escape='\\'), 1),
+        (Ticket.title.ilike(full_pattern, escape='\\'), 2),
+        (all_tokens_in_title, 3),
+        (Ticket.ticket_code.ilike(code_pattern, escape='\\'), 4),
+        (Ticket.submitter_name.ilike(full_pattern, escape='\\'), 5),
+        else_=6,
+    )
 
 
 def _is_system_note_content(content):
@@ -70,6 +138,7 @@ def get_tickets():
     priority = request.args.get('priority')
     category = request.args.get('category')
     assigned_to = request.args.get('assignedTo')
+    involved_to = request.args.get('involvedTo') or request.args.get('involved_to')
     search = request.args.get('search')
     is_resolved = request.args.get('is_resolved', type=lambda v: v.lower() == 'true')
     is_pending = request.args.get('is_pending', type=lambda v: v.lower() == 'true')
@@ -99,32 +168,30 @@ def get_tickets():
         else:
             query = query.filter(db.func.lower(Ticket.status) != exclude_status.strip().lower())
 
-    if is_resolved is not None:
-        # Grup done dinamis dari master Status (dulu hardcode resolved/completed,
-        # tiket Closed hilang dari tab resolved dashboard).
+    if is_resolved is not None or is_pending is not None:
+        # Grup done/pending dinamis dari master Status (single Status query).
         from app.models.master_data import Status
         from app.services.master_data_service import _infer_filter_group
-        _done_statuses = [
-            s.name.lower() for s in Status.query.all()
-            if (s.filter_group or _infer_filter_group(s.name, s.is_default)) == 'done'
-        ] or ['resolved', 'closed', 'completed']
-        if is_resolved:
-            query = query.filter(db.func.lower(Ticket.status).in_(_done_statuses))
-        else:
-            query = query.filter(db.func.lower(Ticket.status).notin_(_done_statuses))
+        all_statuses = Status.query.all()
+        if is_resolved is not None:
+            _done_statuses = [
+                s.name.lower() for s in all_statuses
+                if (s.filter_group or _infer_filter_group(s.name, s.is_default)) == 'done'
+            ] or ['resolved', 'closed', 'completed']
+            if is_resolved:
+                query = query.filter(db.func.lower(Ticket.status).in_(_done_statuses))
+            else:
+                query = query.filter(db.func.lower(Ticket.status).notin_(_done_statuses))
 
-    if is_pending is not None:
-        # Grup pending dinamis dari master Status.filter_group (fallback infer nama).
-        from app.models.master_data import Status
-        from app.services.master_data_service import _infer_filter_group
-        _pending_statuses = [
-            s.name.lower() for s in Status.query.all()
-            if (s.filter_group or _infer_filter_group(s.name, s.is_default)) == 'pending'
-        ]
-        if is_pending:
-            query = query.filter(db.func.lower(Ticket.status).in_(_pending_statuses or ['__none__']))
-        elif _pending_statuses:
-            query = query.filter(db.func.lower(Ticket.status).notin_(_pending_statuses))
+        if is_pending is not None:
+            _pending_statuses = [
+                s.name.lower() for s in all_statuses
+                if (s.filter_group or _infer_filter_group(s.name, s.is_default)) == 'pending'
+            ]
+            if is_pending:
+                query = query.filter(db.func.lower(Ticket.status).in_(_pending_statuses or ['__none__']))
+            elif _pending_statuses:
+                query = query.filter(db.func.lower(Ticket.status).notin_(_pending_statuses))
 
     if priority:
         priority_list = [p.strip().lower() for p in priority.split(',') if p.strip()]
@@ -167,20 +234,26 @@ def get_tickets():
 
         if conditions:
             query = query.filter(db.or_(*conditions))
-    if search:
-        # PostgreSQL Full-Text Search
-        # Convert "server down" -> "server & down:*"
-        search_query = ' & '.join(search.split()) + ':*'
-        query = query.filter(
-            db.or_(
-                Ticket.ticket_code.ilike(f"%{search}%"),
-                db.func.to_tsvector('english', 
-                    Ticket.title + ' ' + 
-                    Ticket.description + ' ' + 
-                    Ticket.submitter_name
-                ).match(search_query, postgresql_regconfig='english')
+    if involved_to:
+        from app.models.user import User
+        raw_inv = [v.strip() for v in involved_to.split(',') if v.strip()]
+        if not raw_inv or any(not v.isdigit() for v in raw_inv):
+            return jsonify({'success': False, 'error': 'Parameter involvedTo harus berupa ID user angka'}), 400
+        inv_ids = [int(v) for v in raw_inv]
+        if len(inv_ids) == 1:
+            uid = inv_ids[0]
+            query = query.filter(
+                (Ticket.assigned_to_id == uid) |
+                (Ticket.collaborators.any(User.id == uid))
             )
-        )
+        else:
+            query = query.filter(
+                (Ticket.assigned_to_id.in_(inv_ids)) |
+                (Ticket.collaborators.any(User.id.in_(inv_ids)))
+            )
+    clean_search, search_tokens = _tokenize_search(search)
+    if search_tokens:
+        query = query.filter(db.and_(*[_build_token_predicate(tok) for tok in search_tokens]))
 
     if start_date:
         try:
@@ -216,6 +289,11 @@ def get_tickets():
         else_=99
     )
     
+    order_clauses = []
+    if clean_search and search_tokens:
+        order_clauses.append(_build_search_relevance_order(clean_search, search_tokens))
+    order_clauses.extend([status_order, Ticket.created_at.desc()])
+
     # Pagination — clamp per_page to 1..1000, validate page >= 1
     page = request.args.get('page', type=int)
     if page is not None and page < 1:
@@ -225,13 +303,13 @@ def get_tickets():
     
     if page is not None:
         per_page = max(1, min(raw_per_page or 20, 1000))
-        query = query.order_by(status_order, Ticket.created_at.desc()).offset((page - 1) * per_page).limit(per_page)
+        query = query.order_by(*order_clauses).offset((page - 1) * per_page).limit(per_page)
     elif raw_per_page is not None:
         per_page = max(1, min(raw_per_page, 1000))
-        query = query.order_by(status_order, Ticket.created_at.desc()).limit(per_page)
+        query = query.order_by(*order_clauses).limit(per_page)
     else:
         per_page = None
-        query = query.order_by(status_order, Ticket.created_at.desc())
+        query = query.order_by(*order_clauses)
 
     tickets = query.all()
     

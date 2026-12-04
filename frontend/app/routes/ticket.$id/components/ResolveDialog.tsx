@@ -124,6 +124,9 @@ export function ResolveDialog({
   };
 
   const dateValidation = resolveDate ? validateWorkingHoursDateTime(resolveDate, holidays) : { valid: true };
+  const selectableCategories = categories.filter(
+    (c: any) => c.isActive !== false || c.name === resolveCategory
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -195,7 +198,9 @@ export function ResolveDialog({
 
             {/* Category Update */}
             <div style={{ flex: 1 }}>
-              <Label htmlFor="resolve-category">Category *</Label>
+              <Label htmlFor="resolve-category">
+                Category <span style={{ color: "#ef4444" }}>*</span>
+              </Label>
               <select
                 id="resolve-category"
                 className={styles.input}
@@ -214,7 +219,7 @@ export function ResolveDialog({
                 required
               >
                 <option value="" disabled hidden style={{ backgroundColor: "var(--color-neutral-1)", color: "var(--color-neutral-12)" }}>Select Category</option>
-                {categories.map((c: any) => (
+                {selectableCategories.map((c: any) => (
                   <option key={c.id || c.name} value={c.name} style={{ backgroundColor: "var(--color-neutral-1)", color: "var(--color-neutral-12)" }}>
                     {c.name}
                   </option>
@@ -316,7 +321,10 @@ export function ResolveDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={onSubmit} disabled={!resolutionSummary.trim() || !resolveDate || !dateValidation.valid}>
+          <Button
+            onClick={onSubmit}
+            disabled={!resolveCategory.trim() || !resolutionSummary.trim() || !resolveDate || !dateValidation.valid}
+          >
             Resolve Ticket
           </Button>
         </DialogFooter>

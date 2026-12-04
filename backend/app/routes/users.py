@@ -214,90 +214,37 @@ def toggle_break(user_id):
     if current_user.id != user_id and current_user.role != 'Administrator':
         return jsonify({'error': 'Unauthorized'}), 403
 
+    # Ambil pengaturan sebelum lock baris User agar potensi commit backfill di
+    # get_break_setting() tidak melepaskan row lock FOR UPDATE di tengah transaksi.
+    from app.services.master_data_service import MasterDataService
+    break_setting = MasterDataService.get_break_setting()
+    max_minutes = break_setting.max_break_minutes or 60
+    daily_max_minutes = break_setting.daily_max_minutes or 60
+    work_start = break_setting.work_start_time or "08:00"
+    work_end = break_setting.work_end_time or "17:00"
+    auto_end_on_shift_end = getattr(break_setting, 'auto_end_on_shift_end', True)
+
     # Lock row untuk mencegah race condition (dua request simultan)
     user = User.query.filter_by(id=user_id).with_for_update().first()
     if not user:
         return jsonify({'error': 'User tidak ditemukan'}), 404
 
-    # Reset harian: total milik hari lama -> nolkan dulu (WIB = UTC+7, sama
-    # seperti _report_tz; tanpa zoneinfo agar jalan di Windows tanpa tzdata).
-    today_wib = datetime.now(timezone(timedelta(hours=7))).date()
-    if user.break_total_date != today_wib:
-        user.total_break_seconds_today = 0
-        user.break_total_date = today_wib
-
-    from app.services.master_data_service import MasterDataService
-    break_setting = MasterDataService.get_break_setting()
-    max_minutes = break_setting.max_break_minutes or 60
-    daily_max_minutes = break_setting.daily_max_minutes or 20
-    work_start = break_setting.work_start_time or "08:00"
-    work_end = break_setting.work_end_time or "17:00"
-    auto_end_on_shift_end = getattr(break_setting, 'auto_end_on_shift_end', True)
+    now_utc = datetime.now(timezone.utc)
+    today_wib = now_utc.astimezone(timezone(timedelta(hours=7))).date()
 
     if user.is_on_break:
-        # END break: akumulasi durasi AKTUAL (di-cap di jam selesai kerja bila auto-end aktif)
-        if user.break_started_at:
-            break_start = user.break_started_at
-            if break_start.tzinfo is None:
-                break_start = break_start.replace(tzinfo=timezone.utc)
-            
-            end_time = datetime.now(timezone.utc)
-            if auto_end_on_shift_end:
-                wib_tz = timezone(timedelta(hours=7))
-                start_wib = break_start.astimezone(wib_tz)
-                try:
-                    end_h, end_m = [int(x) for x in work_end.split(':')]
-                    shift_end_wib = start_wib.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
-                    shift_end_utc = shift_end_wib.astimezone(timezone.utc)
-                    if end_time > shift_end_utc:
-                        end_time = shift_end_utc
-                except Exception:
-                    pass
-
-            duration = (end_time - break_start).total_seconds()
-            actual = max(0, int(duration))
-            user.total_break_seconds_today = (user.total_break_seconds_today or 0) + actual
-            # Catat riwayat sesi (sumber agregasi harian/mingguan/bulanan).
-            try:
-                with db.session.begin_nested():
-                    db.session.add(BreakLog(
-                        user_id=user.id,
-                        started_at=break_start,
-                        ended_at=end_time,
-                        duration_seconds=actual,
-                        log_date=today_wib,
-                    ))
-            except Exception as log_err:
-                logger.error(f"Break log insert failed: {log_err}")
-            # Notifikasi ke admin bila total break hari ini melebihi kuota harian (best-effort).
-            if (user.total_break_seconds_today or 0) > daily_max_minutes * 60:
-                try:
-                    from app.services.notification_service import NotificationService
-                    admins = User.query.filter(
-                        User.role == 'Administrator', User.id != user.id
-                    ).all()
-                    total_today_min = int(user.total_break_seconds_today or 0) // 60
-                    for admin in admins:
-                        NotificationService.push(
-                            admin.id, None, 'break_overtime',
-                            'Break Melebihi Batas Harian',
-                            f"{user.full_name} break melebihi kuota harian: total hari ini {total_today_min} mnt (kuota harian {daily_max_minutes} mnt).",
-                        )
-                except Exception as notif_err:
-                    logger.error(f"Break overtime notification failed: {notif_err}")
-        user.is_on_break = False
-        user.break_started_at = None
-        # Restore presence ke status sebelum break (simpan di break_pre_status),
-        # fallback ke 'online' kalau tidak ada.
-        restored = getattr(user, 'break_pre_status', None) or 'online'
-        # Pastikan nilai valid setelah restore
-        if restored not in ('online', 'idle', 'dnd', 'offline'):
-            restored = 'online'
-        user.presence_status = restored
+        UserService.finalize_break_session(
+            user, break_setting, now_utc=now_utc, require_shift_expired=False
+        )
     else:
+        # Reset harian (WIB = UTC+7) sebelum memulai sesi break baru
+        if user.break_total_date != today_wib:
+            user.total_break_seconds_today = 0
+            user.break_total_date = today_wib
+
         # START break: Cek jam kerja bila auto_end_on_shift_end aktif
         if auto_end_on_shift_end:
-            now_wib_str = datetime.now(timezone(timedelta(hours=7))).strftime("%H:%M")
+            now_wib_str = now_utc.astimezone(timezone(timedelta(hours=7))).strftime("%H:%M")
             if now_wib_str < work_start or now_wib_str >= work_end:
                 return jsonify({
                     'error': f'Fitur break hanya dapat digunakan pada jam kerja ({work_start} - {work_end} WIB).'
@@ -306,7 +253,7 @@ def toggle_break(user_id):
         # Simpan status saat ini lalu set ke 'break'
         user.break_pre_status = user.presence_status or 'online'
         user.is_on_break = True
-        user.break_started_at = datetime.now(timezone.utc)
+        user.break_started_at = now_utc
         user.presence_status = 'break'
 
     db.session.commit()
@@ -504,13 +451,19 @@ def break_summary():
                 used += legacy_today
             elif legacy_today > today_logged:
                 used += legacy_today - today_logged
-        # Tambah sesi berjalan agar sisa live (khusus bila start masih dalam rentang).
+        # Tambah sesi berjalan agar sisa live (di-cap di jam pulang bila auto-end aktif).
         live = 0
         if u.is_on_break and u.break_started_at:
             bs = u.break_started_at
             if bs.tzinfo is None:
                 bs = bs.replace(tzinfo=timezone.utc)
-            live = max(0, int((now_utc - bs).total_seconds()))
+            effective_end = UserService.compute_effective_break_end(
+                bs,
+                now_utc,
+                setting.work_end_time or '17:00',
+                getattr(setting, 'auto_end_on_shift_end', True),
+            )
+            live = max(0, int((effective_end - bs).total_seconds()))
             bs_wib = (bs + timedelta(hours=7)).date()
             if start_d <= bs_wib <= end_d:
                 used += live

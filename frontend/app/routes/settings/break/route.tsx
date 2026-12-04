@@ -20,7 +20,7 @@
 
  */
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 
 import { Form, useLoaderData, useActionData, useNavigation } from "react-router";
 
@@ -79,6 +79,8 @@ export async function loader({ request }: Route.LoaderArgs) {
       holidays: holidaysRes.data?.data || [],
 
       meta: holidaysRes.data?.meta || null,
+
+      currentYear: String(new Date().getFullYear()),
     });
   });
 }
@@ -126,6 +128,17 @@ export async function action({ request }: Route.ActionArgs) {
       const endDate = (formData.get("endDate") as string)?.trim();
       if (!startDate || !endDate) {
         return Response.json({ error: "Tanggal mulai dan selesai wajib diisi." }, { status: 400 });
+      }
+      const startMs = Date.parse(startDate);
+      const endMs = Date.parse(endDate);
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+        return Response.json({ error: "Format tanggal mulai/selesai tidak valid." }, { status: 400 });
+      }
+      if (endMs < startMs) {
+        return Response.json({ error: "Tanggal selesai tidak boleh lebih awal dari tanggal mulai." }, { status: 400 });
+      }
+      if ((endMs - startMs) / (1000 * 60 * 60 * 24) > 365) {
+        return Response.json({ error: "Rentang tanggal maksimal 366 hari (1 tahun)." }, { status: 400 });
       }
       payload.startDate = startDate;
       payload.endDate = endDate;
@@ -232,6 +245,25 @@ export async function action({ request }: Route.ActionArgs) {
     }
   }
 
+  if (maxBreakMinutes > dailyMaxMinutes) {
+    return Response.json(
+      { error: "Maks. sesi break (1x break) tidak boleh melebihi batas harian." },
+      { status: 400 },
+    );
+  }
+  if (dailyMaxMinutes > weeklyMaxMinutes) {
+    return Response.json(
+      { error: "Batas harian break tidak boleh melebihi batas mingguan." },
+      { status: 400 },
+    );
+  }
+  if (weeklyMaxMinutes > monthlyMaxMinutes) {
+    return Response.json(
+      { error: "Batas mingguan break tidak boleh melebihi batas bulanan." },
+      { status: 400 },
+    );
+  }
+
   const workStartTime = (formData.get("workStartTime") as string)?.trim() || "08:00";
 
   const workEndTime = (formData.get("workEndTime") as string)?.trim() || "17:00";
@@ -285,7 +317,7 @@ const indonesianDateFormatter = new Intl.DateTimeFormat("id-ID", {
 });
 
 export default function BreakSettings() {
-  const { setting, holidays, meta } = useLoaderData() as {
+  const { setting, holidays, meta, currentYear } = useLoaderData() as {
     setting: BreakSetting | null;
 
     holidays: Holiday[];
@@ -297,6 +329,8 @@ export default function BreakSettings() {
       totalHolidays: number;
       storageMode: string;
     } | null;
+
+    currentYear?: string;
   };
 
   const actionData = useActionData() as { error?: string; success?: boolean; message?: string } | undefined;
@@ -309,32 +343,7 @@ export default function BreakSettings() {
 
   const [searchQuery, setSearchQuery] = useState("");
 
-  const [selectedYear, setSelectedYear] = useState<string>("2026");
-
-  const [isHolidayDialogOpen, setIsHolidayDialogOpen] = useState(false);
-
-  const [editingHoliday, setEditingHoliday] = useState<Holiday | null>(null);
-
-  const [dateMode, setDateMode] = useState<"single" | "range">("single");
-
-  const [isHolidayStatus, setIsHolidayStatus] = useState<boolean>(true);
-
-  const handleOpenCreate = () => {
-    setEditingHoliday(null);
-    setDateMode("single");
-    setIsHolidayStatus(true);
-    setIsHolidayDialogOpen(true);
-  };
-
-  const handleOpenEdit = (holiday: Holiday) => {
-    setEditingHoliday(holiday);
-    setDateMode("single");
-    setIsHolidayStatus(holiday.isActive !== false && holiday.isHoliday !== false);
-    setIsHolidayDialogOpen(true);
-  };
-
   // Extract available years from holidays
-
   const availableYears = useMemo(() => {
     const yearsSet = new Set<string>();
 
@@ -347,9 +356,57 @@ export default function BreakSettings() {
     });
 
     const arr = Array.from(yearsSet).sort();
+    const fallbackYr = currentYear || String(new Date().getFullYear());
+    return arr.length > 0 ? arr : [fallbackYr];
+  }, [holidays, currentYear]);
 
-    return arr.length > 0 ? arr : ["2025", "2026", "2027"];
-  }, [holidays]);
+  const defaultSelectedYear = useMemo(() => {
+    const yr = currentYear || String(new Date().getFullYear());
+    if (availableYears.includes(yr)) return yr;
+    return availableYears[availableYears.length - 1] ?? "ALL";
+  }, [availableYears, currentYear]);
+
+  const [selectedYear, setSelectedYear] = useState<string>(defaultSelectedYear);
+
+  const [isHolidayDialogOpen, setIsHolidayDialogOpen] = useState(false);
+
+  const [editingHoliday, setEditingHoliday] = useState<Holiday | null>(null);
+
+  const [dateMode, setDateMode] = useState<"single" | "range">("single");
+
+  const [isHolidayStatus, setIsHolidayStatus] = useState<boolean>(true);
+
+  const [holidayDialogError, setHolidayDialogError] = useState<string | null>(null);
+  const holidayModalSubmittingRef = useRef(false);
+  const isHolidaySubmitting = navigation.state === "submitting" && holidayModalSubmittingRef.current;
+
+  useEffect(() => {
+    if (navigation.state === "idle" && holidayModalSubmittingRef.current) {
+      holidayModalSubmittingRef.current = false;
+      if (actionData?.success) {
+        setHolidayDialogError(null);
+        setIsHolidayDialogOpen(false);
+      } else if (actionData?.error) {
+        setHolidayDialogError(actionData.error);
+      }
+    }
+  }, [navigation.state, actionData]);
+
+  const handleOpenCreate = () => {
+    setEditingHoliday(null);
+    setDateMode("single");
+    setIsHolidayStatus(true);
+    setHolidayDialogError(null);
+    setIsHolidayDialogOpen(true);
+  };
+
+  const handleOpenEdit = (holiday: Holiday) => {
+    setEditingHoliday(holiday);
+    setDateMode("single");
+    setIsHolidayStatus(holiday.isActive !== false && holiday.isHoliday !== false);
+    setHolidayDialogError(null);
+    setIsHolidayDialogOpen(true);
+  };
 
   // Filter holidays
 
@@ -399,7 +456,7 @@ export default function BreakSettings() {
         </div>
       </div>
 
-      {actionData?.error && (
+      {actionData?.error && !isHolidayDialogOpen && (
         <Alert variant="destructive" style={{ marginBottom: 16 }}>
           <AlertCircle className="h-4 w-4" style={{ marginRight: 8 }} />
 
@@ -1414,7 +1471,16 @@ export default function BreakSettings() {
       </Card>
 
       {/* DIALOG MODAL: TAMBAH & EDIT HARI LIBUR / CUTI BERSAMA */}
-      <Dialog open={isHolidayDialogOpen} onOpenChange={setIsHolidayDialogOpen}>
+      <Dialog
+        open={isHolidayDialogOpen}
+        onOpenChange={(open) => {
+          setIsHolidayDialogOpen(open);
+          if (!open) {
+            setHolidayDialogError(null);
+            holidayModalSubmittingRef.current = false;
+          }
+        }}
+      >
         <DialogContent style={{ maxWidth: 500 }}>
           <DialogHeader>
             <DialogTitle>
@@ -1422,7 +1488,14 @@ export default function BreakSettings() {
             </DialogTitle>
           </DialogHeader>
 
-          <Form method="post" onSubmit={() => setIsHolidayDialogOpen(false)}>
+          <Form
+            key={editingHoliday ? `edit-${editingHoliday.id}` : "create"}
+            method="post"
+            onSubmit={() => {
+              setHolidayDialogError(null);
+              holidayModalSubmittingRef.current = true;
+            }}
+          >
             <input
               type="hidden"
               name="intent"
@@ -1432,6 +1505,12 @@ export default function BreakSettings() {
             <input type="hidden" name="dateMode" value={dateMode} />
 
             <div style={{ display: "flex", flexDirection: "column", gap: 16, padding: "16px 0" }}>
+              {holidayDialogError && (
+                <Alert variant="destructive">
+                  <AlertCircle className="h-4 w-4" style={{ marginRight: 8 }} />
+                  <AlertDescription>{holidayDialogError}</AlertDescription>
+                </Alert>
+              )}
               {!editingHoliday && (
                 <div>
                   <Label style={{ fontSize: "0.85rem", fontWeight: 600, color: "#f1f5f9", marginBottom: 8, display: "block" }}>
@@ -1633,12 +1712,17 @@ export default function BreakSettings() {
               <Button
                 type="button"
                 variant="outline"
+                disabled={isHolidaySubmitting}
                 onClick={() => setIsHolidayDialogOpen(false)}
               >
                 Batal
               </Button>
-              <Button type="submit">
-                {editingHoliday ? "Simpan Perubahan" : "Tambah Hari Libur"}
+              <Button type="submit" disabled={isHolidaySubmitting}>
+                {isHolidaySubmitting
+                  ? "Menyimpan..."
+                  : editingHoliday
+                    ? "Simpan Perubahan"
+                    : "Tambah Hari Libur"}
               </Button>
             </DialogFooter>
           </Form>

@@ -46,25 +46,35 @@ import {
   getTickets,
   getTicketById,
   getAgents,
-  assignTicket,
+  assignTicketWithResult,
   createTicket,
-  updateTicketStatus,
   addTicketNote,
   deleteTicket,
-  updateTicket,
+  updateTicketWithResult,
+  updateTicketStatusWithResult,
   type Ticket,
   type Agent,
 } from "~/services/ticket.service";
 
-import { settingsApi } from "~/services/settings.service";
+import { settingsApi, type Priority } from "~/services/settings.service";
 
 import { runWithAuth } from "~/services/session.service";
+
+import { useToast } from "~/hooks/use-toast";
 
 import { ReasonDialog } from "~/routes/ticket.$id/components/ReasonDialog";
 
 import { ResolveDialog } from "~/routes/ticket.$id/components/ResolveDialog";
 
+import { TransferDialog } from "~/routes/ticket.$id/components/TransferDialog";
+
 import { isWorkingDay, validateWorkingHoursDateTime, getInitialWorkingDateTime, getSpecialHoliday } from "~/utils/date";
+import {
+  getPriorityColor as getMasterPriorityColor,
+  getSelectableStatusesForTicket,
+  isDefaultNewStatus,
+  isTicketLockedFromNew,
+} from "~/utils/ticket-ui";
 
 import styles from "./style.module.css";
 
@@ -95,7 +105,11 @@ export async function loader({ request }: Route.LoaderArgs) {
 
       statuses: (statusesRes.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false),
 
-      categories: categoriesRes.data?.data || [],
+      // Calendar adalah kalender IT Helpdesk (getTickets mengecualikan kategori Development),
+      // jadi kategori nonaktif dan Development disembunyikan agar task baru selalu muncul setelah refresh.
+      categories: ((categoriesRes.data?.data || []) as any[]).filter(
+        (c: any) => c.isActive !== false && String(c.name || "").trim().toLowerCase() !== "development"
+      ),
 
       priorities: (prioritiesRes.data?.data || []).filter((p: any) => p.isActive !== false),
 
@@ -109,6 +123,8 @@ export default function TicketCalendar() {
     useLoaderData() as typeof loader extends (...args: any[]) => Promise<infer T> ? T : any;
 
   const navigate = useNavigate();
+  const { toast } = useToast();
+  const isManagement = session?.userRole === "Management";
 
   // Tickets state
 
@@ -154,6 +170,12 @@ export default function TicketCalendar() {
 
   const [showResolveDialog, setShowResolveDialog] = useState(false);
 
+  const [showTransferDialog, setShowTransferDialog] = useState(false);
+
+  const [pendingTransfer, setPendingTransfer] = useState<{ toId: string; toName: string } | null>(null);
+
+  const [transferReason, setTransferReason] = useState("");
+
   const [pendingStatusUpdate, setPendingStatusUpdate] = useState<{ ticketId: string; targetStatus: string } | null>(
     null,
   );
@@ -172,7 +194,7 @@ export default function TicketCalendar() {
 
   const [resolveCategoryError, setResolveCategoryError] = useState("");
 
-  // Add Dev Task Modal State (Quick task creation)
+  // Add Task Modal State (IT Helpdesk quick task creation)
 
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
 
@@ -182,13 +204,22 @@ export default function TicketCalendar() {
 
   const [addTaskPriority, setAddTaskPriority] = useState("medium");
 
-  const [addTaskCategory, setAddTaskCategory] = useState("Development");
+  const [addTaskCategory, setAddTaskCategory] = useState("");
 
   const [addTaskAssigneeId, setAddTaskAssigneeId] = useState("unassigned");
 
   const [isTaskSubmitting, setIsTaskSubmitting] = useState(false);
 
-  // Priority quick-add mengikuti master aktif ("medium" bila ada, else opsi aktif pertama)
+  const [addTaskError, setAddTaskError] = useState("");
+
+  // Category & Priority quick-add mengikuti master aktif IT Helpdesk
+  const resolvedAddCategory = useMemo(() => {
+    const list = (categories as any[]) || [];
+    if (addTaskCategory && list.some((c: any) => String(c.name) === addTaskCategory)) {
+      return addTaskCategory;
+    }
+    return list[0] ? String(list[0].name) : "Other";
+  }, [categories, addTaskCategory]);
 
   const resolvedAddPriority = useMemo(() => {
     const list = (priorities as any[]) || [];
@@ -519,23 +550,10 @@ export default function TicketCalendar() {
     return list;
   }, [filteredTickets, dateField, year, month, holidays]);
 
-  // Helper to color priorities — warna diambil dari master, fallback ke peta lama
+  // Helper to color priorities — terpusat mengikuti master data Priority
 
-  const getPriorityColor = (priority: string) => {
-    const p = (priority || "").toLowerCase();
-
-    const master = (priorities as any[]).find((m: any) => String(m.name).toLowerCase() === p);
-
-    if (master?.color) return master.color;
-
-    if (p === "critical" || p === "urgent") return "#EF4444";
-
-    if (p === "high") return "#F59E0B";
-
-    if (p === "medium") return "#3B82F6";
-
-    return "#10B981";
-  };
+  const getPriorityColor = (priority: string) =>
+    getMasterPriorityColor(priority, priorities as Priority[]);
 
   // Helper to color statuses
 
@@ -567,100 +585,205 @@ export default function TicketCalendar() {
     }
   };
 
-  const handleUpdateStatusDirect = async (ticketId: string, targetStatus: string, reason?: string) => {
+  const handleUpdateStatusDirect = async (ticketId: string, targetStatus: string, reason?: string): Promise<boolean> => {
     try {
-      let updated: Ticket | null = null;
+      const res = reason
+        ? await updateTicketWithResult(ticketId, { status: targetStatus, reason })
+        : await updateTicketStatusWithResult(ticketId, targetStatus);
 
-      if (reason) {
-        updated = await updateTicket(ticketId, { status: targetStatus, reason } as any);
-
-        if (!updated) updated = await updateTicketStatus(ticketId, targetStatus);
-      } else {
-        updated = await updateTicketStatus(ticketId, targetStatus);
+      if (res.ticket) {
+        const saved = res.ticket;
+        setTickets((prev) => prev.map((t) => (t.id.toString() === ticketId ? saved : t)));
+        if (selectedTicket && selectedTicket.id.toString() === ticketId) setSelectedTicket(saved);
+        toast({ title: "Saved", description: `Status diubah ke ${saved.status}.`, variant: "success" });
+        return true;
       }
 
-      if (updated) {
-        setTickets((prev) => prev.map((t) => (t.id.toString() === ticketId ? updated! : t)));
-
-        if (selectedTicket && selectedTicket.id.toString() === ticketId) setSelectedTicket(updated);
-      }
+      toast({
+        title: "Gagal memperbarui status",
+        description: res.error || "Perubahan status ditolak oleh server.",
+        variant: "destructive",
+      });
+      return false;
     } catch (err) {
       console.error("Failed to update status:", err);
+      toast({
+        title: "Gagal memperbarui status",
+        description: "Terjadi kesalahan saat menghubungi server.",
+        variant: "destructive",
+      });
+      return false;
     }
   };
 
-  const handleResolveDirect = async (ticketId: string, summary: string, dateStr: string, image: File | null) => {
+  const handleResolveDirect = async (
+    ticketId: string,
+    summary: string,
+    dateStr: string,
+    image: File | null,
+    category?: string,
+    targetStatus: string = "Resolved",
+  ): Promise<boolean> => {
     try {
-      const updated = await updateTicketStatus(
+      const res = await updateTicketStatusWithResult(
         ticketId,
-        "Resolved",
+        targetStatus,
         summary,
         new Date(dateStr).toISOString(),
         image || undefined,
       );
 
-      if (updated) {
-        setTickets((prev) => prev.map((t) => (t.id.toString() === ticketId ? updated : t)));
+      if (res.ticket) {
+        let finalTicket = res.ticket;
+        if (category && category.trim() && category !== finalTicket.category) {
+          const catRes = await updateTicketWithResult(ticketId, { category, reason: summary });
+          if (catRes.ticket) finalTicket = catRes.ticket;
+        }
 
-        if (selectedTicket && selectedTicket.id.toString() === ticketId) setSelectedTicket(updated);
+        setTickets((prev) => prev.map((t) => (t.id.toString() === ticketId ? finalTicket : t)));
+        if (selectedTicket && selectedTicket.id.toString() === ticketId) setSelectedTicket(finalTicket);
+        toast({ title: "Ticket Resolved!", description: "Tiket berhasil diselesaikan.", variant: "success" });
+        return true;
       }
+
+      toast({
+        title: "Gagal resolve tiket",
+        description: res.error || "Server menolak penyelesaian tiket.",
+        variant: "destructive",
+      });
+      return false;
     } catch (err) {
       console.error("Failed to resolve:", err);
+      toast({
+        title: "Gagal resolve tiket",
+        description: "Terjadi kesalahan saat menghubungi server.",
+        variant: "destructive",
+      });
+      return false;
     }
   };
 
-  // Handle change assignee inside detail modal
+  // Handle change assignee inside detail modal — buka TransferDialog bila oper tiket taken
 
-  const handleAssignChange = async (agentIdStr: string) => {
-    if (!selectedTicket) return;
+  const handleAssignChange = async (agentIdStr: string, reason?: string): Promise<boolean> => {
+    if (!selectedTicket || isManagement) return false;
 
     const agentId = agentIdStr === "unassigned" ? null : agentIdStr;
+    const currentAssigneeId = selectedTicket.assignedToId ? String(selectedTicket.assignedToId) : null;
+    if (agentId === currentAssigneeId) return false;
+
+    const statusLower = String(selectedTicket.status || "").toLowerCase().trim();
+    if (agentId && ["resolved", "closed", "completed"].includes(statusLower)) {
+      toast({
+        title: "Tidak dapat mengubah assignee",
+        description: `Ticket dengan status '${selectedTicket.status}' tidak bisa di-take/di-assign. Ubah statusnya terlebih dahulu.`,
+        variant: "destructive",
+      });
+      return false;
+    }
+
+    const isTransfer = Boolean(currentAssigneeId && agentId && currentAssigneeId !== String(agentId));
+    if (isTransfer && !reason) {
+      const isAdmin = session?.userRole === "Administrator";
+      if (!isAdmin && currentAssigneeId !== String(session?.userId)) {
+        toast({
+          title: "Gagal mengubah assignee",
+          description: `Unauthorized: tiket ini dipegang oleh '${selectedTicket.assignedTo || "staff lain"}'. Hanya pemilik tiket atau Administrator yang bisa mengoper.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+
+      const toAgent = agents.find((a: Agent) => String(a.id) === String(agentId));
+      setPendingTransfer({ toId: String(agentId), toName: toAgent?.name || "staff lain" });
+      setTransferReason("");
+      setShowTransferDialog(true);
+      return false;
+    }
 
     try {
-      const updated = await assignTicket(selectedTicket.id.toString(), agentId);
+      const res = await assignTicketWithResult(selectedTicket.id.toString(), agentId, reason);
 
-      if (updated) {
+      if (res.ticket) {
+        const updated = res.ticket;
         setTickets((prev) => prev.map((t) => (t.id === selectedTicket.id ? updated : t)));
-
         setSelectedTicket(updated);
+        toast({ title: "Saved", description: "Assignee tiket diperbarui.", variant: "success" });
+        return true;
+      } else {
+        toast({
+          title: "Gagal mengubah assignee",
+          description: res.error || "Perubahan assignee ditolak oleh server.",
+          variant: "destructive",
+        });
+        return false;
       }
     } catch (err) {
       console.error("Failed to assign ticket:", err);
+      toast({
+        title: "Gagal mengubah assignee",
+        description: "Terjadi kesalahan saat menghubungi server.",
+        variant: "destructive",
+      });
+      return false;
     }
   };
 
-  // Handle status change inside detail modal — sync with settings requiresReason
+  // Handle status change inside detail modal — sync with settings requiresReason & backend taken-ticket rule
 
   const handleStatusChange = async (statusName: string) => {
-    if (!selectedTicket) return;
+    if (!selectedTicket || isManagement) return;
 
     const targetStatus = statusName;
+    if (targetStatus.toLowerCase() === String(selectedTicket.status || "").toLowerCase()) return;
 
     const ticketId = selectedTicket.id.toString();
 
-    const isResolvingWithoutSummary =
-      (targetStatus.toLowerCase() === "resolved" || targetStatus.toLowerCase() === "closed") &&
-      !selectedTicket.resolutionSummary;
-
-    if (isResolvingWithoutSummary) {
-      setPendingStatusUpdate({ ticketId, targetStatus });
-
-      setResolveDate(getInitialWorkingDateTime(new Date(), holidays));
-
-      setShowResolveDialog(true);
-
+    const targetMaster = statuses.find((s: any) => s.name.toLowerCase() === targetStatus.toLowerCase());
+    if (
+      isTicketLockedFromNew(selectedTicket) &&
+      isDefaultNewStatus(targetMaster || { name: targetStatus })
+    ) {
+      toast({
+        title: "Perubahan Status Ditolak",
+        description: "Tiket yang sudah pernah diambil/di-assign tidak bisa dikembalikan ke status 'New'.",
+        variant: "destructive",
+      });
       return;
     }
 
-    const targetMaster = statuses.find((s: any) => s.name.toLowerCase() === targetStatus.toLowerCase());
+    const isTakenTicket = Boolean(selectedTicket.takenAt && selectedTicket.assignedToId);
+    const isAdmin = session?.userRole === "Administrator";
+    if (isTakenTicket && !isAdmin && String(selectedTicket.assignedToId) !== String(session?.userId)) {
+      toast({
+        title: "Perubahan Status Ditolak",
+        description: `Unauthorized: tiket ini dipegang oleh '${selectedTicket.assignedTo || "staff lain"}'. Hanya pemilik tiket atau Administrator yang bisa mengubah status.`,
+        variant: "destructive",
+      });
+      return;
+    }
 
-    if (targetMaster?.requiresReason) {
+    const isResolvingTarget =
+      targetStatus.toLowerCase() === "resolved" || targetStatus.toLowerCase() === "closed";
+
+    if (isResolvingTarget) {
       setPendingStatusUpdate({ ticketId, targetStatus });
+      setResolutionSummary(selectedTicket.resolutionSummary || "");
+      setResolutionError("");
+      setResolutionImage(null);
+      setResolveCategory("");
+      setResolveCategoryError("");
+      setResolveDate(getInitialWorkingDateTime(new Date(), holidays));
+      setShowResolveDialog(true);
+      return;
+    }
 
+    // Backend wajib meminta alasan untuk semua perubahan status pada tiket yang sudah di-take
+    // (termasuk bila toggle Requires Reason di master Status sedang dimatikan).
+    if (targetMaster?.requiresReason || isTakenTicket) {
+      setPendingStatusUpdate({ ticketId, targetStatus });
       setStatusReason("");
-
       setShowReasonDialog(true);
-
       return;
     }
 
@@ -671,12 +794,15 @@ export default function TicketCalendar() {
     if (!pendingStatusUpdate) return;
 
     setResolutionError("");
-
     setResolveCategoryError("");
+
+    if (!resolveCategory || !resolveCategory.trim()) {
+      setResolveCategoryError("Category wajib dipilih.");
+      return;
+    }
 
     if (!resolveDate) {
       setResolutionError("Waktu penyelesaian wajib diisi.");
-
       return;
     }
 
@@ -684,33 +810,30 @@ export default function TicketCalendar() {
 
     if (!val.valid) {
       setResolutionError(val.error || "Waktu penyelesaian di luar jam kerja operasional.");
-
       return;
     }
 
     if (!resolutionSummary || !resolutionSummary.trim()) {
       setResolutionError("Ringkasan solusi penanganan wajib diisi.");
-
       return;
     }
 
-    await handleResolveDirect(
+    const ok = await handleResolveDirect(
       pendingStatusUpdate.ticketId,
-
       resolutionSummary,
-
       resolveDate,
-
       resolutionImage,
+      resolveCategory,
+      pendingStatusUpdate.targetStatus,
     );
 
+    if (!ok) return;
+
     setShowResolveDialog(false);
-
     setPendingStatusUpdate(null);
-
     setResolutionSummary("");
-
     setResolutionImage(null);
+    setResolveCategory("");
   };
 
   // Handle add note
@@ -750,19 +873,23 @@ export default function TicketCalendar() {
   const handleQuickAddTask = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!addTaskTitle.trim() || !addTaskDesc.trim()) return;
+    if (!addTaskTitle.trim() || !addTaskDesc.trim()) {
+      setAddTaskError("Title dan Description wajib diisi.");
+      return;
+    }
 
+    setAddTaskError("");
     setIsTaskSubmitting(true);
 
     try {
       const newTicket = await createTicket({
-        title: addTaskTitle,
+        title: addTaskTitle.trim(),
 
-        description: addTaskDesc,
+        description: addTaskDesc.trim(),
 
-        priority: addTaskPriority,
+        priority: resolvedAddPriority,
 
-        category: addTaskCategory,
+        category: resolvedAddCategory,
 
         submitterName: session?.userName || "IT Staff",
 
@@ -782,12 +909,17 @@ export default function TicketCalendar() {
 
         setAddTaskPriority("medium");
 
-        setAddTaskCategory("Development");
+        setAddTaskCategory("");
 
         setAddTaskAssigneeId("unassigned");
+
+        setAddTaskError("");
+      } else {
+        setAddTaskError("Gagal membuat task. Pastikan Title & Description minimal 3 karakter.");
       }
     } catch (err) {
       console.error("Failed to add task:", err);
+      setAddTaskError("Terjadi kesalahan saat menyimpan task.");
     } finally {
       setIsTaskSubmitting(false);
     }
@@ -1461,9 +1593,10 @@ export default function TicketCalendar() {
                     <select
                       className={styles.prioritySelect}
                       value={selectedTicket.status}
+                      disabled={isManagement}
                       onChange={(e) => handleStatusChange(e.target.value)}
                     >
-                      {statuses.map((s: any) => (
+                      {getSelectableStatusesForTicket(statuses, selectedTicket).map((s: any) => (
                         <option key={s.id} value={s.name} className={styles.selectOption}>
                           {s.name}
                         </option>
@@ -1477,11 +1610,14 @@ export default function TicketCalendar() {
                     <select
                       className={styles.prioritySelect}
                       value={selectedTicket.assignedToId ? selectedTicket.assignedToId.toString() : "unassigned"}
+                      disabled={isManagement}
                       onChange={(e) => handleAssignChange(e.target.value)}
                     >
-                      <option value="unassigned" className={styles.selectOption}>
-                        Unassigned
-                      </option>
+                      {!selectedTicket.takenAt && (
+                        <option value="unassigned" className={styles.selectOption}>
+                          Unassigned
+                        </option>
+                      )}
 
                       {agents.map((agent: Agent) => (
                         <option key={agent.id} value={agent.id.toString()} className={styles.selectOption}>
@@ -1557,14 +1693,41 @@ export default function TicketCalendar() {
         onSubmit={async () => {
           if (!pendingStatusUpdate || !statusReason.trim()) return;
 
-          await handleUpdateStatusDirect(pendingStatusUpdate.ticketId, pendingStatusUpdate.targetStatus, statusReason);
+          const ok = await handleUpdateStatusDirect(pendingStatusUpdate.ticketId, pendingStatusUpdate.targetStatus, statusReason);
+          if (!ok) return;
 
           setShowReasonDialog(false);
-
           setPendingStatusUpdate(null);
-
           setStatusReason("");
         }}
+      />
+
+      {/* Transfer Dialog for reassigning taken tickets */}
+
+      <TransferDialog
+        open={showTransferDialog}
+        onOpenChange={(open) => {
+          setShowTransferDialog(open);
+          if (!open) {
+            setPendingTransfer(null);
+            setTransferReason("");
+          }
+        }}
+        reason={transferReason}
+        onReasonChange={setTransferReason}
+        onSubmit={async () => {
+          if (!pendingTransfer || !transferReason.trim()) return;
+
+          const ok = await handleAssignChange(pendingTransfer.toId, transferReason.trim());
+          if (!ok) return;
+
+          setShowTransferDialog(false);
+          setPendingTransfer(null);
+          setTransferReason("");
+        }}
+        fromName={selectedTicket?.assignedTo || "staff lain"}
+        toName={pendingTransfer?.toName || "staff lain"}
+        ticketCode={selectedTicket?.ticketCode}
       />
 
       {/* Resolve Dialog for Resolution Summary & Business Hours Validation */}
@@ -1588,9 +1751,12 @@ export default function TicketCalendar() {
             setResolveCategoryError("");
           }
         }}
-        categories={[]}
+        categories={categories}
         resolveCategory={resolveCategory}
-        onResolveCategoryChange={setResolveCategory}
+        onResolveCategoryChange={(val) => {
+          setResolveCategory(val);
+          if (val.trim() && resolveCategoryError) setResolveCategoryError("");
+        }}
         resolveCategoryError={resolveCategoryError}
         resolveDate={resolveDate}
         onResolveDateChange={setResolveDate}
@@ -1603,9 +1769,15 @@ export default function TicketCalendar() {
         onSubmit={handleSubmitResolution}
       />
 
-      {/* Add Dev Task Dialog */}
+      {/* Add IT Helpdesk Task Dialog */}
 
-      <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
+      <Dialog
+        open={isAddDialogOpen}
+        onOpenChange={(open) => {
+          setIsAddDialogOpen(open);
+          if (!open) setAddTaskError("");
+        }}
+      >
         <DialogContent className="w-[calc(100vw-24px)] max-w-md max-h-[90dvh] overflow-y-auto bg-slate-900 text-white border border-slate-700 rounded-xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
@@ -1615,6 +1787,21 @@ export default function TicketCalendar() {
           </DialogHeader>
 
           <form onSubmit={handleQuickAddTask} style={{ marginTop: 12 }}>
+            {addTaskError && (
+              <div
+                style={{
+                  marginBottom: 12,
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  background: "rgba(239, 68, 68, 0.14)",
+                  border: "1px solid rgba(239, 68, 68, 0.35)",
+                  color: "#fca5a5",
+                  fontSize: "0.82rem",
+                }}
+              >
+                {addTaskError}
+              </div>
+            )}
             <div className={styles.formGroup}>
               <span className={styles.formLabel}>Title</span>
 
@@ -1644,14 +1831,20 @@ export default function TicketCalendar() {
 
               <select
                 className={styles.prioritySelect}
-                value={addTaskCategory}
+                value={resolvedAddCategory}
                 onChange={(e) => setAddTaskCategory(e.target.value)}
               >
-                {categories.map((c: any) => (
-                  <option key={c.id} value={c.name} className={styles.selectOption}>
-                    {c.name}
+                {categories.length > 0 ? (
+                  categories.map((c: any) => (
+                    <option key={c.id} value={c.name} className={styles.selectOption}>
+                      {c.name}
+                    </option>
+                  ))
+                ) : (
+                  <option value="Other" className={styles.selectOption}>
+                    Other
                   </option>
-                ))}
+                )}
               </select>
             </div>
 

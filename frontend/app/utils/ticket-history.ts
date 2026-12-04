@@ -37,17 +37,20 @@ interface RawNote {
 // ─────────────────────────────────────────────
 
 const SYSTEM_NOTE_PATTERNS = [
-  /Status changed from/i,
-  /Status changed to/i,
-  /Ticket transferred from/i,
-  /Ticket taken by/i,
-  /Ticket resolved on/i,
-  /Kategori diganti/i,
-  /Status diganti/i,
-  /Assignee diganti/i,
-  /Prioritas diganti/i,
-  /Priority changed/i,
-  /Otomatis di-assign/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Status changed from\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Status changed to\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Ticket transferred from\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Ticket taken by\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Ticket assigned to\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Ticket resolved on\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Kategori diganti\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Status diganti\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Assignee diganti\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Prioritas diganti\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*Priority changed\b/i,
+  /^\s*(?:<p>\s*)?<strong>\s*(?:Ticket reopened|Tiket di-reopen)\b/i,
+  // Backcompat: note auto-assign lama yang tag HTML-nya ikut ter-strip
+  /^\s*(?:<p>\s*<strong>\s*)?Otomatis di-assign ke\s+'[^']+'/i,
 ];
 
 /** Apakah note adalah system note (perubahan status/assignee/kategori, bukan chat staff)? */
@@ -82,6 +85,7 @@ function extractReason(content: string): string | undefined {
 /** Parse system note HTML → HistoryEntry terstruktur (null jika bukan system note). */
 export function parseSystemNote(note: RawNote): HistoryEntry | null {
   const content = String(note.content || "");
+  if (!isSystemNote(content)) return null;
   const reason = extractReason(content);
 
   // 1. Status: "Status changed from X to Y"
@@ -149,6 +153,24 @@ export function parseSystemNote(note: RawNote): HistoryEntry | null {
       kind: "assignee",
       label: "Tiket Diambil",
       detail: stripHtml(m[1]),
+      reason,
+      author: note.author,
+      createdAt: note.createdAt,
+    };
+  }
+
+  // 4b. Assign (legacy): "Ticket assigned to X" (+ optional Status changed follow-up)
+  m = content.match(/<strong>\s*Ticket assigned to\s*(.*?)<\/strong>/i);
+  if (m) {
+    const statusFollowup = content.match(/Status changed from\s*(.*?)\s*to\s*(.*?)(?:<\/small>|<\/p>|$)/i);
+    const assignee = stripHtml(m[1]);
+    return {
+      id: note.id,
+      kind: "assignee",
+      label: "Tiket Di-assign",
+      detail: statusFollowup
+        ? `${assignee} · ${stripHtml(statusFollowup[1])} → ${stripHtml(statusFollowup[2])}`
+        : assignee,
       reason,
       author: note.author,
       createdAt: note.createdAt,

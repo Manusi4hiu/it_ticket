@@ -730,6 +730,12 @@
   border-color: rgba(244, 63, 94, 0.2);
 }
 
+.priorityCritical {
+  background-color: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
 .assigneeCell {
   display: flex;
   align-items: center;

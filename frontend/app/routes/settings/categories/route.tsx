@@ -7,8 +7,8 @@
  * @module settings/categories
  */
 
-import { useState } from "react";
-import { Form, useLoaderData, useActionData } from "react-router";
+import { useState, useEffect, useRef } from "react";
+import { Form, useLoaderData, useActionData, useNavigation } from "react-router";
 import type { Route } from "./+types/route";
 import { Button } from "~/components/ui/button/button";
 import { Input } from "~/components/ui/input/input";
@@ -35,27 +35,27 @@ export async function action({ request }: Route.ActionArgs) {
         const intent = formData.get("intent");
 
         if (intent === "create") {
-            const name = formData.get("name") as string;
-            const description = formData.get("description") as string;
+            const name = ((formData.get("name") as string) || "").trim();
+            const description = ((formData.get("description") as string) || "").trim();
             const isActive = formData.get("isActive") === "true";
 
             if (!name) return Response.json({ error: "Category name is required" }, { status: 400 });
 
             const response = await settingsApi.createCategory({ name, description, isActive });
-            if (!response.success) return { error: response.error };
-            return { success: true };
+            if (!response.success) return Response.json({ error: response.error || "Failed to create category" }, { status: 400 });
+            return Response.json({ success: true }, { status: 200 });
         }
 
         if (intent === "update") {
             const id = formData.get("id") as string;
-            const name = formData.get("name") as string;
-            const description = formData.get("description") as string;
+            const name = ((formData.get("name") as string) || "").trim();
+            const description = ((formData.get("description") as string) || "").trim();
             const isActive = formData.get("isActive") === "true";
 
             if (!id || !name) return Response.json({ error: "ID and Name are required" }, { status: 400 });
 
             const response = await settingsApi.updateCategory(id, { name, description, isActive });
-            if (!response.success) return Response.json({ error: response.error }, { status: 400 });
+            if (!response.success) return Response.json({ error: response.error || "Failed to update category" }, { status: 400 });
             return Response.json({ success: true }, { status: 200 });
         }
 
@@ -73,16 +73,34 @@ export async function action({ request }: Route.ActionArgs) {
 export default function CategoriesSettings() {
     const { categories } = useLoaderData() as { categories: Category[] };
     const actionData = useActionData() as { error?: string; success?: boolean } | undefined;
+    const navigation = useNavigation();
     const [isDialogOpen, setIsDialogOpen] = useState(false);
     const [editingCategory, setEditingCategory] = useState<Category | null>(null);
+    const [dialogError, setDialogError] = useState<string | null>(null);
+    const modalSubmittingRef = useRef(false);
+    const isModalSubmitting = navigation.state === "submitting" && modalSubmittingRef.current;
+
+    useEffect(() => {
+        if (navigation.state === "idle" && modalSubmittingRef.current) {
+            modalSubmittingRef.current = false;
+            if (actionData?.success) {
+                setDialogError(null);
+                setIsDialogOpen(false);
+            } else if (actionData?.error) {
+                setDialogError(actionData.error);
+            }
+        }
+    }, [navigation.state, actionData]);
 
     const openCreateDialog = () => {
         setEditingCategory(null);
+        setDialogError(null);
         setIsDialogOpen(true);
     };
 
     const openEditDialog = (category: Category) => {
         setEditingCategory(category);
+        setDialogError(null);
         setIsDialogOpen(true);
     };
 
@@ -101,7 +119,7 @@ export default function CategoriesSettings() {
                 </div>
             </div>
 
-            {actionData?.error && (
+            {actionData?.error && !isDialogOpen && (
                 <Alert variant="destructive" style={{ marginBottom: 16 }}>
                     <AlertDescription>{actionData.error}</AlertDescription>
                 </Alert>
@@ -237,16 +255,37 @@ export default function CategoriesSettings() {
                 </CardContent>
             </Card>
 
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+            <Dialog
+                open={isDialogOpen}
+                onOpenChange={(open) => {
+                    setIsDialogOpen(open);
+                    if (!open) {
+                        setDialogError(null);
+                        modalSubmittingRef.current = false;
+                    }
+                }}
+            >
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{editingCategory ? 'Edit Category' : 'Create Category'}</DialogTitle>
                     </DialogHeader>
-                    <Form method="post" onSubmit={() => setIsDialogOpen(false)}>
+                    <Form
+                        key={editingCategory ? `edit-${editingCategory.id}` : 'create'}
+                        method="post"
+                        onSubmit={() => {
+                            setDialogError(null);
+                            modalSubmittingRef.current = true;
+                        }}
+                    >
                         <input type="hidden" name="intent" value={editingCategory ? "update" : "create"} />
                         {editingCategory && <input type="hidden" name="id" value={editingCategory.id} />}
 
                     <div className={styles.modalContent}>
+                        {dialogError && (
+                            <Alert variant="destructive" style={{ marginBottom: 14 }}>
+                                <AlertDescription>{dialogError}</AlertDescription>
+                            </Alert>
+                        )}
                         <div className={styles.formGrid}>
                             <div className={`${styles.formFullWidth} space-y-2`}>
                                 <Label htmlFor="name">Name</Label>
@@ -282,8 +321,10 @@ export default function CategoriesSettings() {
                     </div>
 
                         <DialogFooter>
-                            <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Cancel</Button>
-                            <Button type="submit">{editingCategory ? 'Save Changes' : 'Create'}</Button>
+                            <Button type="button" variant="outline" disabled={isModalSubmitting} onClick={() => setIsDialogOpen(false)}>Cancel</Button>
+                            <Button type="submit" disabled={isModalSubmitting}>
+                                {isModalSubmitting ? 'Saving...' : editingCategory ? 'Save Changes' : 'Create'}
+                            </Button>
                         </DialogFooter>
                     </Form>
                 </DialogContent>

@@ -50,12 +50,7 @@ export interface UserPerformanceSummary {
     pending: number;
     avgResolutionTime: number;
     slaCompliance: number;
-    priorityBreakdown: {
-        critical: number;
-        high: number;
-        medium: number;
-        low: number;
-    };
+    priorityBreakdown: Record<string, number>;
 }
 
 export interface UserPerformanceDetail {
@@ -70,6 +65,7 @@ export interface UserPerformanceDetail {
     resolved: number;
     closed: number;
     inProgress: number;
+    avgResolutionTime?: number;
     slaCompliance: number;
     slaBreach: number;
     recentTickets: Array<{

@@ -17,6 +17,8 @@ import { formatDate } from "~/utils/date";
 import {
   getStatusColor,
   getPriorityClass,
+  getPriorityBadgeStyle,
+  getPriorityLabel,
   formatStatus,
   canTakeTicket,
 } from "~/utils/ticket-ui";
@@ -50,6 +52,7 @@ export interface TicketRowProps {
 export function TicketRow({
   ticket,
   statuses,
+  priorities,
   isAdministrator,
   session,
   currentUserIsOnBreak,
@@ -59,6 +62,7 @@ export function TicketRow({
   const navigate = useNavigate();
   const ticketPath = `/ticket/${ticket.ticketCode || ticket.id}`;
   const statusColor = getStatusColor(ticket.status, statuses);
+  const priorityStyle = getPriorityBadgeStyle(ticket.priority, priorities);
 
   const handleNavigate = () => navigate(ticketPath);
 
@@ -104,10 +108,12 @@ export function TicketRow({
         <span
           className={`${styles.priorityBadge} ${getPriorityClass(
             ticket.priority,
-            styles
+            styles,
+            priorities
           )}`}
+          style={priorityStyle}
         >
-          {ticket.priority}
+          {getPriorityLabel(ticket.priority, priorities)}
         </span>
       </td>
 
@@ -190,6 +196,7 @@ export function TicketRow({
 export function MobileTicketCard({
   ticket,
   statuses,
+  priorities,
   isAdministrator,
   session,
   currentUserIsOnBreak,
@@ -199,6 +206,7 @@ export function MobileTicketCard({
   const navigate = useNavigate();
   const ticketPath = `/ticket/${ticket.ticketCode || ticket.id}`;
   const statusColor = getStatusColor(ticket.status, statuses);
+  const priorityStyle = getPriorityBadgeStyle(ticket.priority, priorities);
 
   const handleNavigate = () => navigate(ticketPath);
 
@@ -220,10 +228,12 @@ export function MobileTicketCard({
           <span
             className={`${styles.priorityBadge} ${getPriorityClass(
               ticket.priority,
-              styles
+              styles,
+              priorities
             )}`}
+            style={priorityStyle}
           >
-            {ticket.priority}
+            {getPriorityLabel(ticket.priority, priorities)}
           </span>
           <span
             className={styles.statusBadge}

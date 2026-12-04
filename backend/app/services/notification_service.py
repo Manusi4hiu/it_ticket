@@ -305,14 +305,18 @@ class NotificationService:
             try:
                 now_utc = datetime.now(timezone.utc)
 
-                # ── Himpun semua nama status yang tergolong "done" / selesai ──
+                # ── Himpun semua nama status yang tergolong "done" / "pausing" ──
                 # Termasuk dari master data dinamis + default fallback guard
                 done_status_names = {'resolved', 'closed', 'completed', 'done', 'selesai', 'finish', 'finished', 'cancelled', 'canceled'}
+                pausing_status_names = {'pending', 'on hold', 'hold', 'waiting', 'wait'}
                 try:
                     for s in Status.query.all():
                         grp = s.filter_group or _infer_filter_group(s.name, s.is_default)
+                        sname = str(s.name).strip().lower()
                         if grp == 'done':
-                            done_status_names.add(str(s.name).strip().lower())
+                            done_status_names.add(sname)
+                        elif getattr(s, 'pauses_sla', False) or grp == 'pending':
+                            pausing_status_names.add(sname)
                 except Exception:
                     pass
 
@@ -382,19 +386,27 @@ class NotificationService:
                     if getattr(sla_dl, 'tzinfo', None) is None:
                         sla_dl = sla_dl.replace(tzinfo=timezone.utc)
 
-                    # Sisa memakai acuan beku konsisten dgn calculate_sla_status: break > status pause > now
-                    if ticket.assigned_user and ticket.assigned_user.is_on_break and ticket.assigned_user.break_started_at:
-                        comparison_time = ticket.assigned_user.break_started_at
-                    elif ticket.sla_paused_at is not None:
-                        comparison_time = ticket.sla_paused_at
-                    else:
-                        comparison_time = now_utc
-                    if getattr(comparison_time, "tzinfo", None) is None:
-                        comparison_time = comparison_time.replace(tzinfo=timezone.utc)
+                    # Sisa memakai acuan beku konsisten dgn calculate_sla_status: resolved > earliest pause (pending/break) > now
+                    comparison_time = TicketService.resolve_sla_comparison_time(
+                        resolved_at=ticket.resolved_at,
+                        sla_paused_at=ticket.sla_paused_at,
+                        assigned_user=ticket.assigned_user,
+                        now_utc=now_utc,
+                    )
                     time_diff = sla_dl - comparison_time
+
+                    is_paused = (
+                        ticket.sla_paused_at is not None
+                        or str(ticket.status).strip().lower() in pausing_status_names
+                        or bool(ticket.assigned_user and getattr(ticket.assigned_user, 'is_on_break', False))
+                    )
 
                     # ── 1. SLA Warning bertingkat (30/20/10/5 menit) ──
                     if current_sla == 'warning':
+                        # Jangan kirim notif SLA Warning saat timer SLA sedang dijeda
+                        # (tiket Pending / pauses_sla atau assignee sedang Break).
+                        if is_paused:
+                            continue
                         secs = max(0, int(time_diff.total_seconds()))
                         milestone = _sla_warning_milestone(secs)
                         if milestone is None:

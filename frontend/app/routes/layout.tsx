@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Outlet, useNavigate, Form, redirect, NavLink, useLocation } from "react-router";
+import { Outlet, useNavigate, Form, redirect, NavLink, useLocation, type ShouldRevalidateFunctionArgs } from "react-router";
 import {
   User,
   Users,
@@ -26,6 +26,14 @@ import { GlobalBreakModal } from "~/components/global-break-modal";
 export async function loader({ request }: Route.LoaderArgs) {
   const session = await getUserSession(request);
   return { session };
+}
+
+export function shouldRevalidate({ currentUrl, nextUrl, formMethod }: ShouldRevalidateFunctionArgs) {
+  if (formMethod) return true;
+  if (currentUrl.pathname === nextUrl.pathname && currentUrl.search !== nextUrl.search) {
+    return false;
+  }
+  return true;
 }
 
 export async function action({ request }: Route.ActionArgs) {

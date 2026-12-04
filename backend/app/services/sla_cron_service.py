@@ -62,6 +62,24 @@ def should_start_sla_scheduler(app) -> bool:
     return True
 
 
+def run_break_auto_end_once(app) -> int:
+    """Auto-end expired break sessions inside an isolated Flask app context."""
+    from app.services.user_service import UserService
+
+    with app.app_context():
+        try:
+            return UserService.auto_end_expired_breaks()
+        except Exception as exc:
+            logger.warning('[SLA CRON] Auto-end expired breaks tick failed: %s', exc)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            return 0
+        finally:
+            db.session.remove()
+
+
 def run_sla_check_once(app, force: bool = False, cooldown_seconds: int = 25) -> int:
     """Execute one SLA notification scan inside an isolated Flask app context."""
     from app.services.notification_service import NotificationService
@@ -86,7 +104,7 @@ def run_sla_check_once(app, force: bool = False, cooldown_seconds: int = 25) -> 
 
 def _sla_worker_loop(app, interval_seconds: int, startup_delay_seconds: int) -> None:
     logger.info(
-        '[SLA CRON] Background SLA push scheduler active (interval=%ss).',
+        '[SLA CRON] Background SLA & break monitor active (interval=%ss).',
         interval_seconds,
     )
     if startup_delay_seconds > 0 and _stop_event.wait(startup_delay_seconds):
@@ -94,6 +112,9 @@ def _sla_worker_loop(app, interval_seconds: int, startup_delay_seconds: int) -> 
 
     cooldown = max(5, interval_seconds - 5)
     while not _stop_event.is_set():
+        # Akhiri break melewati jam kerja lebih dulu agar evaluasi SLA berikutnya
+        # langsung membaca status is_on_break yang akurat.
+        run_break_auto_end_once(app)
         run_sla_check_once(app, force=False, cooldown_seconds=cooldown)
         if _stop_event.wait(interval_seconds):
             break

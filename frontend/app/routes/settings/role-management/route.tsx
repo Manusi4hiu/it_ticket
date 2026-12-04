@@ -54,7 +54,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     return {
       session,
       users: users.map((u) => ({
-        id: u.id,
+        id: String(u.id),
         email: u.email ?? null,
         phone: u.phone ?? null,
         username: u.username,
@@ -76,12 +76,13 @@ export default function RoleManagementSettings({
   const { session, users: initialUsers } = loaderData;
 
   const currentUser = {
-    id: session.userId,
+    id: String(session.userId),
     name: session.userName,
     role: session.userRole,
   };
 
   const rm = useRoleManagement(initialUsers, currentUser.id);
+  const isSelfUser = (userId: string | number) => String(userId) === String(currentUser.id);
 
   /** Return CSS class badge berdasarkan role */
   const getRoleBadgeClass = (role: UserRole) => {
@@ -144,7 +145,7 @@ export default function RoleManagementSettings({
                           style={{ display: "flex", flexDirection: "column", minWidth: 0 }}
                         >
                           <span className={styles.userName}>{user.name}</span>
-                          {user.id === currentUser.id && (
+                          {isSelfUser(user.id) && (
                             <span
                               style={{
                                 fontSize: "0.65rem",
@@ -199,7 +200,7 @@ export default function RoleManagementSettings({
 
                     {/* Change Role dropdown */}
                     <td>
-                      {user.id === currentUser.id ? (
+                      {isSelfUser(user.id) ? (
                         <span
                           style={{
                             opacity: 0.5,
@@ -248,7 +249,7 @@ export default function RoleManagementSettings({
                     {/* Actions: Toggle Active + Edit + Delete */}
                     <td>
                       <div style={{ display: "flex", gap: "6px", flexWrap: "nowrap" }}>
-                        {user.id !== currentUser.id && (
+                        {!isSelfUser(user.id) && (
                           <button
                             onClick={() => rm.handleToggleActive(user.id)}
                             disabled={rm.togglingActiveId === user.id}
@@ -292,10 +293,11 @@ export default function RoleManagementSettings({
                         >
                           <Pencil size={14} />
                         </Button>
-                        {user.id !== currentUser.id && (
+                        {!isSelfUser(user.id) && (
                           <Button
                             variant="outline"
                             size="sm"
+                            title="Delete user"
                             onClick={() => rm.openDeleteDialog(user)}
                             style={{
                               color: "#f87171",
@@ -330,7 +332,7 @@ export default function RoleManagementSettings({
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                   <span className={styles.userName}>{user.name}</span>
-                  {user.id === currentUser.id && (
+                  {isSelfUser(user.id) && (
                     <span
                       style={{
                         fontSize: "0.65rem",
@@ -346,7 +348,7 @@ export default function RoleManagementSettings({
                 </div>
               </div>
               <div className={settingsStyles.settingCardActions}>
-                {user.id !== currentUser.id && (
+                {!isSelfUser(user.id) && (
                   <button
                     type="button"
                     onClick={() => rm.handleToggleActive(user.id)}
@@ -372,7 +374,7 @@ export default function RoleManagementSettings({
                 >
                   <Pencil size={13} />
                 </button>
-                {user.id !== currentUser.id && (
+                {!isSelfUser(user.id) && (
                   <button
                     type="button"
                     className={settingsStyles.settingCardActionBtnDanger}
@@ -417,7 +419,7 @@ export default function RoleManagementSettings({
               </div>
               <div className={settingsStyles.settingCardMetaRow} style={{ paddingTop: "6px", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
                 <span className={settingsStyles.settingCardMetaLabel}>Change Role</span>
-                {user.id === currentUser.id ? (
+                {isSelfUser(user.id) ? (
                   <span
                     style={{
                       opacity: 0.5,

@@ -36,9 +36,11 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog/dialog";
 import { TicketPagination } from "~/components/ui/ticket-pagination/ticket-pagination";
-import { getTickets, getAgents, type Ticket } from "~/services/ticket.service";
+import { getAllTickets, getAgents, type Ticket } from "~/services/ticket.service";
 import { usersApi } from "~/services/api.service";
-import { settingsApi } from "~/services/settings.service";
+import { settingsApi, type BreakSetting, type Priority } from "~/services/settings.service";
+import { setWorkingHours, calculateBusinessDurationMinutes, type HolidayLike } from "~/utils/date";
+import { getPriorityColor, getPriorityLabel } from "~/utils/ticket-ui";
 import { runWithAuth } from "~/services/session.service";
 import type { Route } from "./+types/route";
 import styles from "./style.module.css";
@@ -71,6 +73,9 @@ export type ProfileLoaderData = {
   tickets: Ticket[];
   performance: any | null;
   agents: any[];
+  holidays: HolidayLike[];
+  breakSetting: BreakSetting | null;
+  priorities: Priority[];
 };
 
 export async function loader({ request, params }: Route.LoaderArgs) {
@@ -86,25 +91,25 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       throw new Response("Forbidden", { status: 403 });
     }
 
+    const isNumericStaffId = /^\d+$/.test(String(staffId || ""));
+
     // Fetch data in parallel:
-    // 1. Standard helpdesk tickets
-    // 2. Dev-scoped tickets (if any) so all tickets user ever worked on are fetched
-    // 3. Agents list
-    // 4. User profile master data
-    // 5. Backend performance analytics
-    const [ticketResponse, devTicketResponse, agents, userResponse, perfResponse] = await Promise.all([
-      getTickets({ per_page: 200 }),
-      getTickets({ category: "Development", per_page: 200 }).catch(() => ({ tickets: [], total: 0 })),
+    // 1. All Helpdesk tickets where this staff is assigned or collaborator (no global 200-ticket truncation, excludes Development to match Staff Performance KPIs)
+    // 2. Agents list
+    // 3. User profile master data
+    // 4. Backend performance analytics
+    // 5. Holidays, break setting & priorities for SLA working-hours fallback
+    const [ticketResponse, agents, userResponse, perfResponse, holidaysResponse, breakResponse, prioritiesResponse] = await Promise.all([
+      isNumericStaffId
+        ? getAllTickets({ involvedTo: staffId as string })
+        : Promise.resolve({ tickets: [], total: 0 }),
       getAgents(),
       usersApi.getById(staffId as string),
       usersApi.getPerformance(staffId as string).catch(() => ({ success: false, data: undefined })),
+      settingsApi.getHolidays().catch(() => ({ success: false, data: { data: [] } })),
+      settingsApi.getBreakSetting().catch(() => ({ success: false, data: { data: null } })),
+      settingsApi.getPriorities().catch(() => ({ success: false, data: { data: [] } })),
     ]);
-
-    // Combine and deduplicate tickets by id
-    const ticketMap = new Map<number, Ticket>();
-    (ticketResponse.tickets || []).forEach((t) => ticketMap.set(t.id, t));
-    (devTicketResponse.tickets || []).forEach((t) => ticketMap.set(t.id, t));
-    const combinedTickets = Array.from(ticketMap.values());
 
     // Find staff info from userResponse or agents
     let staff: ProfileStaff | null = null;
@@ -151,14 +156,24 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       staff?.role === "Staff" ||
       staff?.role === "Administrator";
 
+    // For non-agent (e.g. Management requester) profiles, load all Helpdesk tickets without 200 cutoff
+    // so submitted ticket history remains complete.
+    const profileTickets =
+      !isAgent && staff
+        ? (await getAllTickets({})).tickets
+        : (ticketResponse.tickets || []);
+
     return {
       session,
       staffId: staffId || "",
       staff,
       isAgent,
-      tickets: combinedTickets,
+      tickets: profileTickets,
       performance: perfResponse.success && perfResponse.data ? perfResponse.data.performance : null,
       agents,
+      holidays: (holidaysResponse as any)?.data?.data || [],
+      breakSetting: (breakResponse as any)?.data?.data || null,
+      priorities: ((prioritiesResponse as any)?.data?.data || []) as Priority[],
     };
   });
 }
@@ -271,20 +286,14 @@ function formatTicketDate(dateInput: Date | string | undefined): string {
   return `${month} ${day}, ${year} ${hours}:${minutes}`;
 }
 
-function formatPriority(priority: string | undefined): { label: string; dotColor: string } {
-  const p = (priority || "").toLowerCase();
-  switch (p) {
-    case "critical":
-      return { label: "Critical", dotColor: "#ef4444" };
-    case "high":
-      return { label: "High", dotColor: "#f87171" };
-    case "medium":
-      return { label: "Medium", dotColor: "#f59e0b" };
-    case "low":
-      return { label: "Low", dotColor: "#10b981" };
-    default:
-      return { label: priority ? priority.charAt(0).toUpperCase() + priority.slice(1) : "Low", dotColor: "#94a3b8" };
-  }
+function formatPriority(
+  priority: string | undefined,
+  priorities?: Priority[]
+): { label: string; dotColor: string } {
+  return {
+    label: getPriorityLabel(priority || "medium", priorities),
+    dotColor: getPriorityColor(priority || "medium", priorities),
+  };
 }
 
 function getCategoryIcon(category: string | undefined) {
@@ -319,7 +328,7 @@ function getRoleQuote(role: string | undefined) {
 // Profile Page Component
 // ─────────────────────────────────────────────
 export default function StaffProfile({ loaderData }: Route.ComponentProps) {
-  const { session, staffId, staff, isAgent, tickets, performance } = loaderData as ProfileLoaderData;
+  const { session, staffId, staff, isAgent, tickets, performance, holidays, breakSetting, priorities } = loaderData as ProfileLoaderData;
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<"all" | "in-progress" | "assigned" | "pending" | "resolved" | "breached">("all");
 
@@ -610,21 +619,35 @@ export default function StaffProfile({ loaderData }: Route.ComponentProps) {
 
     const breached = assigned.filter((t: Ticket) => t.slaStatus === "breached");
 
-    // Calculate real resolution times
-    const resTimes = resolved
-      .filter((t: Ticket) => t.resolvedAt && t.createdAt)
+    // Sinkronkan jam kerja operasional agar fallback frontend memakai jam kerja SLA resmi
+    if (breakSetting) {
+      setWorkingHours(breakSetting.workStartTime, breakSetting.workEndTime);
+    }
+
+    // Hitung durasi penyelesaian murni pada jam kerja SLA (bukan 24/7 kalender):
+    // 1. Untuk agent/staff: utamakan performance.avgResolutionTime dari backend (seluruh tiket, berbasis SLA business hours)
+    // 2. Fallback / non-agent: hitung jam kerja SLA menggunakan takenAt || createdAt -> resolvedAt
+    const bizResTimes = resolved
+      .filter((t: Ticket) => (t.resolvedAt || t.updatedAt) && (t.takenAt || t.createdAt))
       .map((t: Ticket) => {
-        const diff = new Date(t.resolvedAt!).getTime() - new Date(t.createdAt).getTime();
-        return diff / (1000 * 60 * 60); // Hours
+        const startRef = t.takenAt || t.createdAt;
+        const endRef = t.resolvedAt || t.updatedAt!;
+        if (new Date(endRef).getTime() < new Date(startRef).getTime()) return NaN;
+        return calculateBusinessDurationMinutes(startRef, endRef, holidays) / 60;
       })
       .filter((h) => !isNaN(h) && h >= 0);
 
-    const avgResTime =
-      resTimes.length > 0
-        ? resTimes.reduce((a, b) => a + b, 0) / resTimes.length
-        : performance?.avgResolutionTime != null && performance.avgResolutionTime > 0
-        ? performance.avgResolutionTime
+    const fallbackAvgResTime =
+      bizResTimes.length > 0
+        ? bizResTimes.reduce((a, b) => a + b, 0) / bizResTimes.length
         : 0;
+
+    const avgResTime =
+      isAgent &&
+      performance?.avgResolutionTime != null &&
+      (performance.avgResolutionTime > 0 || fallbackAvgResTime === 0)
+        ? performance.avgResolutionTime
+        : fallbackAvgResTime;
 
     const resRate = assigned.length > 0 ? (resolved.length / assigned.length) * 100 : 0;
     const slaComp =
@@ -645,7 +668,7 @@ export default function StaffProfile({ loaderData }: Route.ComponentProps) {
       resolutionRate: resRate,
       slaCompliance: slaComp,
     };
-  }, [tickets, staff, staffId, performance]);
+  }, [tickets, staff, staffId, isAgent, performance, holidays, breakSetting]);
 
   const {
     assigned: assignedTickets,
@@ -779,8 +802,8 @@ export default function StaffProfile({ loaderData }: Route.ComponentProps) {
   }, [activeTab, assignedTickets, inProgressTickets, newlyAssignedTickets, pendingTickets, resolvedTickets, breachedTickets]);
 
   // ── Pagination list tiket — 20 tiket per halaman ──
-  // Loader tetap memuat per_page=200 satu kali untuk kebutuhan statistik
-  // (donut, tren bulanan, SLA compliance) yang butuh keseluruhan data.
+  // Loader memuat seluruh tiket milik staff yang bersangkutan (tanpa batas 200 global)
+  // untuk kebutuhan statistik (donut, tren bulanan, SLA compliance) agar akurat.
   // Yang dipaginasi hanya RENDERAN list: maksimum 20 kartu tampil dalam
   // scroll viewport, jadi user tidak men-scroll semua tiket sekaligus
   // dan tidak ada query tambahan per halaman.
@@ -855,7 +878,7 @@ export default function StaffProfile({ loaderData }: Route.ComponentProps) {
   };
 
   const renderTicketCard = (ticket: Ticket) => {
-    const priorityInfo = formatPriority(ticket.priority);
+    const priorityInfo = formatPriority(ticket.priority, priorities);
     const ticketCode = ticket.ticketCode || `IT-${String(ticket.id).padStart(4, "0")}`;
     const isBreached = ticket.slaStatus === "breached";
 

@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone, timedelta
 from app import db
 from app.models.user import User
 from app.models.ticket import Ticket
@@ -22,23 +23,25 @@ class UserService:
         return groups
 
     @staticmethod
-    def _resolution_hours(resolved_at, fallback_end, taken_at, fallback_start):
-        """Durasi penyelesaian (jam) dengan normalisasi timezone.
+    def _resolution_hours(resolved_at, fallback_end, taken_at, fallback_start, working_config=None):
+        """Durasi penyelesaian dalam jam kerja operasional SLA (senin-jumat, skip libur).
 
         resolved_at naive (UTC) vs created_at/updated_at aware — samakan ke naive UTC.
         Kembalikan None bila tidak valid (None atau negatif).
         """
-        from datetime import timezone
+        from app.services.ticket_service import TicketService
         end = resolved_at or fallback_end
         start = taken_at or fallback_start
         if not end or not start:
             return None
-        if getattr(end, 'tzinfo', None) is not None:
-            end = end.astimezone(timezone.utc).replace(tzinfo=None)
-        if getattr(start, 'tzinfo', None) is not None:
-            start = start.astimezone(timezone.utc).replace(tzinfo=None)
-        diff = (end - start).total_seconds() / 3600
-        return diff if diff >= 0 else None
+        end = UserService._naive_utc(end)
+        start = UserService._naive_utc(start)
+        if end < start:
+            return None
+        biz_mins = TicketService.calculate_business_duration_minutes(
+            start, end, working_config=working_config
+        )
+        return biz_mins / 60.0
 
     @staticmethod
     def get_users(role=None):
@@ -158,12 +161,16 @@ class UserService:
         if 'avatar_url' in data:
             user.avatar_url = data['avatar_url']
         
-        # Only admin can change role
+        # Only admin can change role (self-demotion disallowed)
         if 'role' in data and current_user.role == 'Administrator':
+            if int(current_user.id) == int(user.id) and str(data['role']) != str(user.role):
+                return None, 'Tidak bisa mengubah role akun sendiri', 400
             user.role = data['role']
-        
-        # Only admin can change is_active
+
+        # Only admin can change is_active (self-deactivation disallowed)
         if 'is_active' in data and current_user.role == 'Administrator':
+            if int(current_user.id) == int(user.id) and not bool(data['is_active']):
+                return None, 'Tidak bisa menonaktifkan akun sendiri', 400
             user.is_active = bool(data['is_active'])
         
         # Password change
@@ -263,16 +270,36 @@ class UserService:
             (Ticket.collaborators.any(User.id == user_id))
         )
         
+        groups = UserService._status_groups()
+        done_names = groups['done']
+        progress_names = groups['progress']
+
         total_involved = user_tickets_query.count()
         resolved = user_tickets_query.filter(db.func.lower(Ticket.status) == 'resolved').count()
         closed = user_tickets_query.filter(db.func.lower(Ticket.status) == 'closed').count()
         # Grup progress dinamis dari master Status (dulu hardcode 'in-progress' hyphen
         # yang tak pernah cocok dengan "In Progress" sehingga selalu 0)
-        progress_names = UserService._status_groups()['progress']
         if progress_names:
             in_progress = user_tickets_query.filter(db.func.lower(Ticket.status).in_(progress_names)).count()
         else:
             in_progress = 0
+
+        # Rata-rata durasi penyelesaian dalam jam kerja SLA (sinkron dgn get_stats)
+        done_tickets = (
+            user_tickets_query.filter(db.func.lower(Ticket.status).in_(done_names)).all()
+            if done_names else []
+        )
+        from app.services.ticket_service import _get_working_hours_config
+        working_config = _get_working_hours_config() if done_tickets else None
+        resolution_times = []
+        for t in done_tickets:
+            hours = UserService._resolution_hours(
+                t.resolved_at, t.updated_at, t.taken_at, t.created_at,
+                working_config=working_config
+            )
+            if hours is not None:
+                resolution_times.append(hours)
+        avg_resolution_time = sum(resolution_times) / len(resolution_times) if resolution_times else 0
         
         # SLA compliance
         breached = user_tickets_query.filter(Ticket.sla_status == 'breached').count()
@@ -294,6 +321,7 @@ class UserService:
             'resolved': resolved,
             'closed': closed,
             'inProgress': in_progress,
+            'avgResolutionTime': round(avg_resolution_time, 1),
             'slaCompliance': round(sla_compliance, 1),
             'slaBreach': breached,
             'recentTickets': [t.to_dict(include_notes=False) for t in recent_tickets]
@@ -326,6 +354,19 @@ class UserService:
             n = UserService._naive_utc(dt)
             return n is not None and w_lo <= n <= w_hi
 
+        from app.models.master_data import Priority
+        from app.services.ticket_service import _get_working_hours_config
+        groups = UserService._status_groups()
+        done_names = groups['done']
+        progress_names = groups['progress']
+        pending_names = groups['pending']
+        working_config = _get_working_hours_config()
+        master_priority_names = [
+            str(p.name).strip().lower()
+            for p in Priority.query.order_by(Priority.level.asc(), Priority.id.asc()).all()
+            if p.name and str(p.name).strip()
+        ] or ['critical', 'high', 'medium', 'low']
+
         results = []
         for user in users:
             # Get ticket stats for this user (Assigned or Collaborator)
@@ -339,15 +380,6 @@ class UserService:
                 involved_tickets = [t for t in involved_tickets if in_window(t.created_at)]
 
             total_involved = len(involved_tickets)
-
-            # Definisi status dinamis dari master Status.filter_group —
-            # sinkron dengan TicketService.get_stats (dulu hardcode:
-            # resolved/closed saja, 'in-progress' hyphen selalu 0,
-            # pending diisi status 'assigned' yang salah).
-            groups = UserService._status_groups()
-            done_names = groups['done']
-            progress_names = groups['progress']
-            pending_names = groups['pending']
 
             if windowed:
                 resolved_tickets = [
@@ -366,22 +398,23 @@ class UserService:
             sla_compliance = ((total_involved - breached) / total_involved * 100) if total_involved > 0 else 100
             
             # Calculate resolution times — basis taken_at (mulai dikerjakan),
-            # fallback created_at; akhir resolved_at fallback updated_at.
-            # Sinkron dengan TicketService.get_stats (dulu created_at saja).
+            # fallback created_at; akhir resolved_at fallback updated_at,
+            # memakai jam kerja SLA (sinkron dengan TicketService.get_stats).
             resolution_times = []
             for t in resolved_tickets:
-                hours = UserService._resolution_hours(t.resolved_at, t.updated_at, t.taken_at, t.created_at)
+                hours = UserService._resolution_hours(
+                    t.resolved_at, t.updated_at, t.taken_at, t.created_at,
+                    working_config=working_config
+                )
                 if hours is not None:
                     resolution_times.append(hours)
             
             avg_resolution_time = sum(resolution_times) / len(resolution_times) if resolution_times else 0
             
-            # Priority breakdown 
+            # Priority breakdown mengikuti nama master Priority di Settings
             priority_breakdown = {
-                'critical': len([t for t in resolved_tickets if t.priority.lower() == 'critical']),
-                'high': len([t for t in resolved_tickets if t.priority.lower() == 'high']),
-                'medium': len([t for t in resolved_tickets if t.priority.lower() == 'medium']),
-                'low': len([t for t in resolved_tickets if t.priority.lower() == 'low']),
+                pname: len([t for t in resolved_tickets if (t.priority or '').strip().lower() == pname])
+                for pname in master_priority_names
             }
             
             # Calculate assists (tickets where user is collaborator but NOT primary assignee)
@@ -404,116 +437,210 @@ class UserService:
         
         return results
 
+    _WIB_TZ = timezone(timedelta(hours=7))
+    _VALID_RESTORED_STATUSES = ('online', 'idle', 'dnd', 'offline')
+    _BREAK_AUTO_END_ADVISORY_LOCK_KEY = 74829104
+
     @staticmethod
-    def auto_end_expired_breaks():
-        """Otomatis mengakhiri sesi break yang melebihi batas jam kerja (default 17:00 WIB).
-        
-        Mencegah kesalahan lupa mematikan break saat pulang kantor sehingga
-        break tidak terus berjalan semalaman atau ke hari berikutnya.
+    def _ensure_utc(dt):
+        if dt is None:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+    @staticmethod
+    def _parse_work_end_time(work_end_time):
+        """Parse 'HH:MM' work end time safely, falling back to 17:00."""
+        raw = (work_end_time or '17:00').strip()
+        try:
+            end_h, end_m = [int(x) for x in raw.split(':')]
+            if 0 <= end_h <= 23 and 0 <= end_m <= 59:
+                return end_h, end_m
+        except Exception:
+            pass
+        return 17, 0
+
+    @classmethod
+    def compute_shift_end_utc(cls, break_start_utc, work_end_time):
+        """Return shift end timestamp (UTC) for the WIB calendar day when break started."""
+        start_utc = cls._ensure_utc(break_start_utc)
+        start_wib = start_utc.astimezone(cls._WIB_TZ)
+        end_h, end_m = cls._parse_work_end_time(work_end_time)
+        shift_end_wib = start_wib.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
+        return shift_end_wib.astimezone(timezone.utc)
+
+    @classmethod
+    def compute_effective_break_end(cls, break_start_utc, now_utc, work_end_time, auto_end_on_shift_end=True):
+        """Return clamped break end UTC timestamp (>= break_start_utc, capped at shift end if enabled)."""
+        start_utc = cls._ensure_utc(break_start_utc)
+        current_utc = cls._ensure_utc(now_utc) or datetime.now(timezone.utc)
+        target_end = current_utc
+        if auto_end_on_shift_end:
+            shift_end_utc = cls.compute_shift_end_utc(start_utc, work_end_time)
+            if target_end > shift_end_utc:
+                target_end = shift_end_utc
+        return max(start_utc, target_end)
+
+    @classmethod
+    def _restore_presence_after_break(cls, user):
+        restored = getattr(user, 'break_pre_status', None) or 'online'
+        if restored not in cls._VALID_RESTORED_STATUSES:
+            restored = 'online'
+        user.presence_status = restored
+        user.is_on_break = False
+        user.break_started_at = None
+
+    @classmethod
+    def finalize_break_session(cls, user, break_setting, now_utc=None, require_shift_expired=False):
+        """End an active break session cleanly, handling cross-day rollover and shift-end caps.
+
+        Returns True when the break session was finalized, False if still within shift
+        (when `require_shift_expired=True`).
         """
-        from datetime import datetime, timezone, timedelta
-        from app.models.master_data import BreakSetting, BreakLog
-        from app.services.master_data_service import MasterDataService
+        from app.models.master_data import BreakLog
         from app.services.notification_service import NotificationService
         import logging
 
         logger = logging.getLogger(__name__)
+        current_utc = cls._ensure_utc(now_utc) or datetime.now(timezone.utc)
+        today_wib = current_utc.astimezone(cls._WIB_TZ).date()
 
+        # Pastikan counter harian milik hari yang benar sebelum evaluasi/akumulasi.
+        if user.break_total_date != today_wib:
+            user.total_break_seconds_today = 0
+            user.break_total_date = today_wib
+
+        if not user.break_started_at:
+            cls._restore_presence_after_break(user)
+            return True
+
+        work_end = getattr(break_setting, 'work_end_time', None) or '17:00'
+        auto_end_on_shift_end = getattr(break_setting, 'auto_end_on_shift_end', True)
+        daily_limit = getattr(break_setting, 'daily_max_minutes', None) or 60
+
+        break_start_utc = cls._ensure_utc(user.break_started_at)
+        start_wib = break_start_utc.astimezone(cls._WIB_TZ)
+
+        if require_shift_expired:
+            if not auto_end_on_shift_end:
+                return False
+            shift_end_utc = cls.compute_shift_end_utc(break_start_utc, work_end)
+            if current_utc < shift_end_utc:
+                return False
+            end_time = max(break_start_utc, shift_end_utc)
+        else:
+            end_time = cls.compute_effective_break_end(
+                break_start_utc, current_utc, work_end, auto_end_on_shift_end
+            )
+
+        actual = max(0, int((end_time - break_start_utc).total_seconds()))
+        same_wib_day = (start_wib.date() == today_wib)
+
+        # Akumulasikan ke kuota HARI INI hanya jika sesi dimulai hari ini;
+        # sesi lupa dimatikan dari hari kemarin masuk ke log_date tanggal mulainya.
+        if same_wib_day:
+            user.total_break_seconds_today = (user.total_break_seconds_today or 0) + actual
+
+        try:
+            with db.session.begin_nested():
+                db.session.add(BreakLog(
+                    user_id=user.id,
+                    started_at=break_start_utc,
+                    ended_at=end_time,
+                    duration_seconds=actual,
+                    log_date=start_wib.date(),
+                ))
+        except Exception as log_err:
+            logger.error(f"Break log insert failed for user {user.id}: {log_err}")
+
+        cls._restore_presence_after_break(user)
+
+        if require_shift_expired:
+            try:
+                NotificationService.push(
+                    user.id, None, 'break_ended',
+                    'Sesi Break Berakhir Otomatis',
+                    f"Sesi break Anda telah otomatis diakhiri karena sudah melewati jam kerja ({work_end} WIB)."
+                )
+            except Exception as notif_err:
+                logger.warning(f"Failed to send break_ended notification to user {user.id}: {notif_err}")
+
+        if same_wib_day and (user.total_break_seconds_today or 0) > daily_limit * 60:
+            try:
+                admins = User.query.filter(
+                    User.role == 'Administrator', User.id != user.id
+                ).all()
+                total_today_min = int(user.total_break_seconds_today or 0) // 60
+                for admin in admins:
+                    NotificationService.push(
+                        admin.id, None, 'break_overtime',
+                        'Break Melebihi Batas Harian',
+                        f"{user.full_name} break melebihi kuota harian: total hari ini {total_today_min} mnt (kuota harian {daily_limit} mnt)."
+                    )
+            except Exception as admin_notif_err:
+                logger.warning(f"Failed to send break_overtime notification for user {user.id}: {admin_notif_err}")
+
+        return True
+
+    @staticmethod
+    def auto_end_expired_breaks(now_utc=None):
+        """Otomatis mengakhiri sesi break yang melebihi batas jam kerja (default 17:00 WIB).
+
+        Mencegah kesalahan lupa mematikan break saat pulang kantor sehingga
+        break tidak terus berjalan semalaman atau ke hari berikutnya.
+        """
+        from app.services.master_data_service import MasterDataService
+        import logging
+
+        logger = logging.getLogger(__name__)
         setting = MasterDataService.get_break_setting()
         if not getattr(setting, 'auto_end_on_shift_end', True):
             return 0
 
-        wib_tz = timezone(timedelta(hours=7))
-        now_utc = datetime.now(timezone.utc)
-        now_wib = now_utc.astimezone(wib_tz)
-
-        work_end = setting.work_end_time or "17:00"
-        try:
-            end_h, end_m = [int(x) for x in work_end.split(':')]
-        except Exception as parse_err:
-            logger.warning(f"Failed to parse work_end_time '{work_end}': {parse_err}, fallback to 17:00")
-            end_h, end_m = 17, 0
-
-        active_break_users = User.query.filter_by(is_on_break=True).all()
-        ended_count = 0
-
-        for user in active_break_users:
-            if not user.break_started_at:
-                user.is_on_break = False
-                user.presence_status = 'online'
-                ended_count += 1
-                continue
-
-            break_start_utc = user.break_started_at
-            if break_start_utc.tzinfo is None:
-                break_start_utc = break_start_utc.replace(tzinfo=timezone.utc)
-            start_wib = break_start_utc.astimezone(wib_tz)
-
-            shift_end_wib = start_wib.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
-            shift_end_utc = shift_end_wib.astimezone(timezone.utc)
-
-            # Jika sekarang sudah mencapai atau melewati waktu shift end
-            if now_utc >= shift_end_utc:
-                ended_at_utc = shift_end_utc
-                duration = max(0, int((ended_at_utc - break_start_utc).total_seconds()))
-
-                try:
-                    with db.session.begin_nested():
-                        db.session.add(BreakLog(
-                            user_id=user.id,
-                            started_at=break_start_utc,
-                            ended_at=ended_at_utc,
-                            duration_seconds=duration,
-                            log_date=start_wib.date(),
-                        ))
-                except Exception as log_err:
-                    logger.error(f"Auto-end break log insert failed for user {user.id}: {log_err}")
-
-                if start_wib.date() == now_wib.date():
-                    user.total_break_seconds_today = (user.total_break_seconds_today or 0) + duration
-                    user.break_total_date = now_wib.date()
-
-                restored = getattr(user, 'break_pre_status', None) or 'online'
-                if restored not in ('online', 'idle', 'dnd', 'offline'):
-                    restored = 'online'
-                user.presence_status = restored
-                user.is_on_break = False
-                user.break_started_at = None
-
-                # Notifikasi ke user bersangkutan
-                try:
-                    NotificationService.push(
-                        user.id, None, 'break_ended',
-                        'Sesi Break Berakhir Otomatis',
-                        f"Sesi break Anda telah otomatis diakhiri karena sudah melewati jam kerja ({work_end} WIB)."
-                    )
-                except Exception as notif_err:
-                    logger.warning(f"Failed to send break_ended notification to user {user.id}: {notif_err}")
-
-                # Jika total akumulasi hari ini melebihi kuota harian, kirim notifikasi ke admin
-                daily_limit = setting.daily_max_minutes or 20
-                if (user.total_break_seconds_today or 0) > daily_limit * 60:
-                    try:
-                        admins = User.query.filter(User.role == 'Administrator', User.id != user.id).all()
-                        total_today_min = int(user.total_break_seconds_today or 0) // 60
-                        for admin in admins:
-                            NotificationService.push(
-                                admin.id, None, 'break_overtime',
-                                'Break Melebihi Batas Harian',
-                                f"{user.full_name} break melebihi kuota harian: total hari ini {total_today_min} mnt (kuota harian {daily_limit} mnt)."
-                            )
-                    except Exception as admin_notif_err:
-                        logger.warning(f"Failed to send break_overtime notification for user {user.id}: {admin_notif_err}")
-
-                ended_count += 1
-
-        if ended_count > 0:
-            try:
-                db.session.commit()
-                logger.info(f"Auto-ended {ended_count} expired breaks")
-            except Exception as commit_err:
-                logger.error(f"Failed to commit auto-end breaks: {commit_err}")
-                db.session.rollback()
+        lock_conn = None
+        if db.engine.dialect.name == 'postgresql':
+            lock_conn = db.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+            acquired = lock_conn.execute(
+                db.text('SELECT pg_try_advisory_lock(:key)'),
+                {'key': UserService._BREAK_AUTO_END_ADVISORY_LOCK_KEY},
+            ).scalar()
+            if not acquired:
+                lock_conn.close()
                 return 0
 
-        return ended_count
+        try:
+            query = User.query.filter_by(is_on_break=True)
+            if db.engine.dialect.name == 'postgresql':
+                query = query.with_for_update(skip_locked=True)
+            active_break_users = query.all()
+            if not active_break_users:
+                return 0
+
+            current_utc = UserService._ensure_utc(now_utc) or datetime.now(timezone.utc)
+            ended_count = 0
+            for user in active_break_users:
+                if UserService.finalize_break_session(
+                    user, setting, now_utc=current_utc, require_shift_expired=True
+                ):
+                    ended_count += 1
+
+            if ended_count > 0:
+                try:
+                    db.session.commit()
+                    logger.info(f"Auto-ended {ended_count} expired breaks")
+                except Exception as commit_err:
+                    logger.error(f"Failed to commit auto-end breaks: {commit_err}")
+                    db.session.rollback()
+                    return 0
+
+            return ended_count
+        finally:
+            if lock_conn is not None:
+                try:
+                    lock_conn.execute(
+                        db.text('SELECT pg_advisory_unlock(:key)'),
+                        {'key': UserService._BREAK_AUTO_END_ADVISORY_LOCK_KEY},
+                    )
+                except Exception:
+                    pass
+                finally:
+                    lock_conn.close()

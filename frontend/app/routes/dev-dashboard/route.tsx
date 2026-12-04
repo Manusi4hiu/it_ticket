@@ -51,13 +51,14 @@ import {
   type Ticket,
   type Agent
 } from "~/services/ticket.service";
-import { settingsApi } from "~/services/settings.service";
+import { settingsApi, type Priority } from "~/services/settings.service";
 import { ReasonDialog } from "~/routes/ticket.$id/components/ReasonDialog";
 import { TransferDialog } from "~/routes/ticket.$id/components/TransferDialog";
 import { PriorityChangeDialog } from "~/routes/ticket.$id/components/PriorityChangeDialog";
 import { ResolveDialog } from "~/routes/ticket.$id/components/ResolveDialog";
 import { runWithRole } from "~/services/session.service";
 import { isSystemNote } from "~/utils/ticket-history";
+import { getPriorityColor as getMasterPriorityColor, getPriorityLabel } from "~/utils/ticket-ui";
 import {
   validateWorkingHoursDateTime,
   getInitialWorkingDateTime,
@@ -550,6 +551,9 @@ export default function DevDashboard() {
       !originalTicket.resolutionSummary;
 
     if (isResolvingWithoutSummary) {
+      setResolutionSummary("");
+      setResolutionError("");
+      setResolutionImage(null);
       setResolveCategory("");
       setResolveCategoryError("");
       setPendingStatusUpdate({ ticketId, targetStatus });
@@ -606,6 +610,13 @@ export default function DevDashboard() {
 
   const handleSubmitResolution = async () => {
     if (!pendingStatusUpdate) return;
+    setResolveCategoryError("");
+    setResolutionError("");
+
+    if (!resolveCategory || !resolveCategory.trim()) {
+      setResolveCategoryError("Category is required.");
+      return;
+    }
     if (resolveDate) {
       const validation = validateWorkingHoursDateTime(resolveDate, holidays);
       if (!validation.valid) {
@@ -617,21 +628,16 @@ export default function DevDashboard() {
       setResolutionError("Resolution summary is required.");
       return;
     }
-    setResolutionError("");
     await handleResolveDirect(pendingStatusUpdate.ticketId, resolutionSummary, resolveDate, resolutionImage);
     setShowResolveDialog(false);
     setResolutionSummary("");
     setResolutionImage(null);
+    setResolveCategory("");
     setPendingStatusUpdate(null);
   };
 
-  const getPriorityColor = (priority: string) => {
-    const p = priority.toLowerCase();
-    if (p === "critical") return "#EF4444";
-    if (p === "high") return "#F59E0B";
-    if (p === "medium") return "#3B82F6";
-    return "#10B981";
-  };
+  const getPriorityColor = (priority: string) =>
+    getMasterPriorityColor(priority, priorities as Priority[]);
 
   const getStatusColor = (statusName: string) => {
     const status = statuses.find((s: any) => s.name.toLowerCase() === statusName.toLowerCase());
@@ -1044,7 +1050,7 @@ export default function DevDashboard() {
                     <div className={styles.metaRow}>
                       <span className={styles.metaLabel}>Priority:</span>
                       <span className={styles.metaVal} style={{ color: getPriorityColor(selectedTicket.priority), fontWeight: 'bold' }}>
-                        {selectedTicket.priority.toUpperCase()}
+                        {getPriorityLabel(selectedTicket.priority, priorities as Priority[]).toUpperCase()}
                       </span>
                     </div>
                     <div className={styles.metaRow}>
@@ -1274,7 +1280,7 @@ export default function DevDashboard() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {(priorities as any[]).map((p: any) => (
+                    {(activePriorities as any[]).map((p: any) => (
                       <SelectItem key={p.id} value={p.name.toLowerCase()}>{p.name}</SelectItem>
                     ))}
                   </SelectContent>
@@ -1364,9 +1370,11 @@ export default function DevDashboard() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {(priorities as any[]).map((p: any) => (
-                      <SelectItem key={p.id} value={p.name.toLowerCase()}>{p.name}</SelectItem>
-                    ))}
+                    {(priorities as any[])
+                      .filter((p: any) => p.isActive !== false || String(p.name).toLowerCase() === editTaskPriority.toLowerCase())
+                      .map((p: any) => (
+                        <SelectItem key={p.id} value={p.name.toLowerCase()}>{p.name}</SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -1563,9 +1571,16 @@ export default function DevDashboard() {
             setResolveCategoryError("");
           }
         }}
-        categories={categories}
+        categories={(() => {
+          const active = (categories as any[]).filter((c: any) => c.isActive !== false);
+          const devOnly = active.filter((c: any) => String(c.name || "").trim().toLowerCase() === "development");
+          return devOnly.length > 0 ? devOnly : active;
+        })()}
         resolveCategory={resolveCategory}
-        onResolveCategoryChange={setResolveCategory}
+        onResolveCategoryChange={(val) => {
+          setResolveCategory(val);
+          if (val.trim() && resolveCategoryError) setResolveCategoryError("");
+        }}
         resolveCategoryError={resolveCategoryError}
         resolveDate={resolveDate}
         onResolveDateChange={setResolveDate}

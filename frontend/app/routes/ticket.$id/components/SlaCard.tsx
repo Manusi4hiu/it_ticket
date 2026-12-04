@@ -146,8 +146,12 @@ export function SlaCard({
     ticket.status.toLowerCase() === "resolved" ||
     ticket.status.toLowerCase() === "closed";
 
-  const canEditResolvedAt =
-    (isAdministrator || ticket.assignedTo === currentUser?.name) && !isManagement;
+  const isOwner =
+    ticket.assignedToId != null && currentUser?.id != null
+      ? String(ticket.assignedToId) === String(currentUser.id)
+      : Boolean(currentUser?.name && ticket.assignedTo === currentUser.name);
+
+  const canEditResolvedAt = (isAdministrator || isOwner) && !isManagement;
 
   const slaStatusKey =
     ticket.slaStatus.charAt(0).toUpperCase() + ticket.slaStatus.slice(1);

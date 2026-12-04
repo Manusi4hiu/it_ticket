@@ -66,11 +66,16 @@ export function useRoleManagement(
 ) {
   const { toast } = useToast();
 
+  const normalizeUsers = (users: ManagedUser[]) =>
+    users.map((u) => ({ ...u, id: String(u.id) }));
+  const isSelfUser = (userId: string | number) =>
+    String(userId) === String(currentUserId);
+
   // ── User List ──
-  const [userList, setUserList] = useState<ManagedUser[]>(initialUsers);
+  const [userList, setUserList] = useState<ManagedUser[]>(() => normalizeUsers(initialUsers));
 
   useEffect(() => {
-    setUserList(initialUsers);
+    setUserList(normalizeUsers(initialUsers));
   }, [initialUsers]);
 
   // ── Create Dialog ──
@@ -119,7 +124,7 @@ export function useRoleManagement(
    * @param newRole - Role baru
    */
   const handleRoleChange = async (userId: string, newRole: UserRole) => {
-    if (userId === currentUserId) {
+    if (isSelfUser(userId)) {
       toast({
         title: "Action Not Allowed",
         description: "You cannot change your own role.",
@@ -128,12 +133,13 @@ export function useRoleManagement(
       return;
     }
 
+    const targetId = String(userId);
     try {
-      const response = await usersApi.update(userId, { role: newRole });
+      const response = await usersApi.update(targetId, { role: newRole });
       if (response.success) {
         setUserList((prev) =>
           prev.map((user) => {
-            if (user.id === userId) {
+            if (String(user.id) === targetId) {
               toast({
                 title: "Role Updated",
                 description: `${user.name}'s role has been changed to ${newRole}.`,
@@ -234,7 +240,7 @@ export function useRoleManagement(
         setUserList((prev) => [
           ...prev,
           {
-            id: newUser.id,
+            id: String(newUser.id),
             email: newUser.email ?? null,
             phone: newUser.phone ?? trimmedPhone,
             username: newUser.username,
@@ -332,7 +338,8 @@ export function useRoleManagement(
       // Password hanya disertakan jika diisi
       if (editUserForm.password) updateData.password = editUserForm.password;
 
-      const response = await usersApi.update(editingUser.id, updateData);
+      const targetEditId = String(editingUser.id);
+      const response = await usersApi.update(targetEditId, updateData);
 
       if (response.success) {
         const updatedUser = (
@@ -350,7 +357,7 @@ export function useRoleManagement(
 
         setUserList((prev) =>
           prev.map((user) => {
-            if (user.id === editingUser.id) {
+            if (String(user.id) === targetEditId) {
               return {
                 ...user,
                 name: updatedUser?.full_name ?? trimmedName,
@@ -392,6 +399,14 @@ export function useRoleManagement(
    * @param user - User yang akan dihapus
    */
   const openDeleteDialog = (user: ManagedUser) => {
+    if (isSelfUser(user.id)) {
+      toast({
+        title: "Action Not Allowed",
+        description: "You cannot delete your own account.",
+        variant: "destructive",
+      });
+      return;
+    }
     setUserToDelete(user);
     setShowDeleteDialog(true);
   };
@@ -401,12 +416,23 @@ export function useRoleManagement(
    */
   const handleDeleteUser = async () => {
     if (!userToDelete) return;
+    if (isSelfUser(userToDelete.id)) {
+      toast({
+        title: "Action Not Allowed",
+        description: "You cannot delete your own account.",
+        variant: "destructive",
+      });
+      setShowDeleteDialog(false);
+      setUserToDelete(null);
+      return;
+    }
 
     setIsDeleting(true);
     try {
-      const response = await usersApi.delete(userToDelete.id);
+      const targetId = String(userToDelete.id);
+      const response = await usersApi.delete(targetId);
       if (response.success) {
-        setUserList((prev) => prev.filter((u) => u.id !== userToDelete.id));
+        setUserList((prev) => prev.filter((u) => String(u.id) !== targetId));
         toast({
           title: "User Deleted",
           description: `${userToDelete.name} has been removed from the system.`,
@@ -431,7 +457,7 @@ export function useRoleManagement(
    * Toggle active/inactive status user via API.
    */
   const handleToggleActive = async (userId: string) => {
-    if (userId === currentUserId) {
+    if (isSelfUser(userId)) {
       toast({
         title: "Action Not Allowed",
         description: "You cannot change your own active status.",
@@ -440,17 +466,18 @@ export function useRoleManagement(
       return;
     }
 
-    setTogglingActiveId(userId);
+    const targetId = String(userId);
+    setTogglingActiveId(targetId);
     try {
-      const response = await usersApi.toggleActive(userId);
+      const response = await usersApi.toggleActive(targetId);
       if (response.success && response.data) {
         const updatedUser = (response.data as { user: { is_active: boolean } }).user;
         setUserList((prev) =>
           prev.map((u) =>
-            u.id === userId ? { ...u, isActive: updatedUser.is_active } : u
+            String(u.id) === targetId ? { ...u, isActive: updatedUser.is_active } : u
           )
         );
-        const target = userList.find((u) => u.id === userId);
+        const target = userList.find((u) => String(u.id) === targetId);
         toast({
           title: updatedUser.is_active ? "User Activated" : "User Deactivated",
           description: `${target?.name} has been ${updatedUser.is_active ? 'activated' : 'deactivated'}.`,

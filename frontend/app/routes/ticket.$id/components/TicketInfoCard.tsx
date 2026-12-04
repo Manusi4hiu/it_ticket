@@ -32,11 +32,11 @@ import {
 } from "lucide-react";
 import { Badge } from "~/components/ui/badge/badge";
 import { formatDate } from "~/utils/date";
-import { getStatusColor } from "~/utils/ticket-ui";
+import { getPriorityBadgeStyle, getPriorityClass, getPriorityLabel, getStatusColor, isTopLevelPriority } from "~/utils/ticket-ui";
 import { backendAsset } from "~/utils/asset";
 import { buildTicketHistory, type HistoryEntry } from "~/utils/ticket-history";
 import type { Ticket } from "~/services/ticket.service";
-import type { Status } from "~/services/settings.service";
+import type { Priority, Status } from "~/services/settings.service";
 import type { StaffInfo } from "../types";
 import styles from "../style.module.css";
 
@@ -68,6 +68,7 @@ export function getStatusIconDetail(statusName: string) {
 interface TicketInfoCardProps {
   ticket: Ticket;
   statuses: Status[];
+  priorities?: Priority[];
   /** True jika diakses tanpa login */
   isPublic: boolean;
   /** Callback saat nama staff/collaborator diklik */
@@ -95,10 +96,12 @@ interface TicketInfoCardProps {
 export function TicketInfoCard({
   ticket,
   statuses,
+  priorities,
   isPublic,
   onStaffClick,
 }: TicketInfoCardProps) {
   const statusColor = getStatusColor(ticket.status, statuses);
+  const priorityStyle = getPriorityBadgeStyle(ticket.priority, priorities);
 
   return (
     <div className={styles.section}>
@@ -134,19 +137,13 @@ export function TicketInfoCard({
             {/* Priority Badge — disembunyikan untuk public */}
             {!isPublic && (
               <span
-                className={`${styles.priorityBadge} ${
-                  styles[
-                    `priority${
-                      ticket.priority.charAt(0).toUpperCase() +
-                      ticket.priority.slice(1)
-                    }`
-                  ] || ""
-                }`}
+                className={`${styles.priorityBadge} ${getPriorityClass(ticket.priority, styles, priorities)}`}
+                style={priorityStyle}
               >
-                {ticket.priority === "critical" && (
+                {isTopLevelPriority(ticket.priority, priorities) && (
                   <ArrowUpCircle style={{ width: "14px", height: "14px" }} />
                 )}
-                {ticket.priority}
+                {getPriorityLabel(ticket.priority, priorities)}
               </span>
             )}
           </div>

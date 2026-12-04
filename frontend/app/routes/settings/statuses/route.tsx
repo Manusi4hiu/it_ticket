@@ -385,10 +385,8 @@ export default function StatusesSettings() {
                                 />
                             </div>
 
-                            {/* ── 3 Flex: Masukan status ini ke filter tombol New / Progress / Done ──
-                                Setiap flex adalah opsi radio — pilih tombol mana yang memuat status ini.
-                                Kosong = Auto (infer dari nama). Menjamin 3 tombol segmented Tickets
-                                tetap berfungsi walau status dihapus. */}
+                            {/* ── Segmented filter group untuk status Tickets (New / Progress / Done / Pending).
+                                Mode Create mendukung "Auto" (infer dari nama); mode Edit wajib pilih grup eksplisit. */}
                             <div className={styles.formFullWidth} style={{ marginTop: 12 }}>
                                 <Label>Masukan status ke filter tombol (segmented filter Tickets):</Label>
                                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
@@ -420,37 +418,43 @@ export default function StatusesSettings() {
                                                 id={`filterGroup-${grp.key}`}
                                                 name="filterGroup"
                                                 value={grp.key}
-                                                defaultChecked={(editingStatus?.filterGroup || inferGroupSafe(editingStatus)) === grp.key}
+                                                defaultChecked={
+                                                    editingStatus
+                                                        ? (editingStatus.filterGroup || inferGroupSafe(editingStatus)) === grp.key
+                                                        : false
+                                                }
                                             />
                                             <span style={{ width: 10, height: 10, borderRadius: '50%', background: grp.color, flexShrink: 0 }} />
                                             {grp.label}
                                         </label>
                                     ))}
-                                    <label
-                                        htmlFor="filterGroup-auto"
-                                        style={{
-                                            flex: 1,
-                                            minWidth: 140,
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: 8,
-                                            padding: '10px 12px',
-                                            border: '1px solid var(--color-neutral-4)',
-                                            borderRadius: 10,
-                                            background: 'var(--color-neutral-1)',
-                                            cursor: 'pointer',
-                                            fontSize: '0.85rem',
-                                        }}
-                                    >
-                                        <input
-                                            type="radio"
-                                            id="filterGroup-auto"
-                                            name="filterGroup"
-                                            value=""
-                                            defaultChecked={!(editingStatus?.filterGroup)}
-                                        />
-                                        <span style={{ fontSize: '0.72rem', color: 'var(--color-neutral-9)', fontStyle: 'italic' }}>Auto</span>
-                                    </label>
+                                    {!editingStatus && (
+                                        <label
+                                            htmlFor="filterGroup-auto"
+                                            style={{
+                                                flex: 1,
+                                                minWidth: 140,
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: 8,
+                                                padding: '10px 12px',
+                                                border: '1px solid var(--color-neutral-4)',
+                                                borderRadius: 10,
+                                                background: 'var(--color-neutral-1)',
+                                                cursor: 'pointer',
+                                                fontSize: '0.85rem',
+                                            }}
+                                        >
+                                            <input
+                                                type="radio"
+                                                id="filterGroup-auto"
+                                                name="filterGroup"
+                                                value=""
+                                                defaultChecked
+                                            />
+                                            <span style={{ fontSize: '0.72rem', color: 'var(--color-neutral-9)', fontStyle: 'italic' }}>Auto</span>
+                                        </label>
+                                    )}
                                 </div>
                             </div>
 

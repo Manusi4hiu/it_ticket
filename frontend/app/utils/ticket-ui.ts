@@ -6,14 +6,33 @@
  * Terpusat agar tidak duplikat di dashboard, ticket detail, dan lainnya.
  */
 
-import type { Status } from "~/services/settings.service";
+import type { CSSProperties } from "react";
+import type { Priority, Status } from "~/services/settings.service";
 
 // ─────────────────────────────────────────────
-// Status Color
+// Status & Priority Colors
 // ─────────────────────────────────────────────
+
+const DEFAULT_PRIORITY_COLORS: Record<string, string> = {
+  critical: "#ef4444",
+  urgent: "#f43f5e",
+  high: "#f59e0b",
+  medium: "#3b82f6",
+  low: "#94a3b8",
+};
+
+function expandHexColor(raw?: string | null): string | null {
+  const c = String(raw || "").trim();
+  if (!c) return null;
+  if (/^#[0-9a-f]{6}$/i.test(c)) return c;
+  if (/^#[0-9a-f]{3}$/i.test(c)) {
+    return `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`;
+  }
+  return null;
+}
 
 /**
- * Ambil warna hex/var dari status berdasarkan list Status dari API.
+ * Ambil warna hex/CSS dari status berdasarkan list Status dari API.
  * Fallback ke warna neutral jika status tidak ditemukan.
  *
  * @param statusName - Nama status (case-insensitive)
@@ -25,6 +44,92 @@ export function getStatusColor(statusName: string, statuses: Status[]): string {
     (s) => s.name.toLowerCase() === statusName.toLowerCase()
   );
   return found?.color || "var(--color-neutral-8)";
+}
+
+function findMasterPriority(
+  priorityName: string,
+  priorities?: Priority[]
+): Priority | undefined {
+  const key = String(priorityName || "").trim().toLowerCase();
+  if (!key) return undefined;
+  return priorities?.find(
+    (p) => String(p.name || "").trim().toLowerCase() === key
+  );
+}
+
+/**
+ * Cek apakah priority merupakan tingkat urgensi tertinggi (level 1 di master data).
+ * Dipakai untuk ikon peringatan (mis. AlertTriangle / ArrowUpCircle) agar tetap
+ * muncul meski nama level 1 diubah dari `Critical` menjadi `Bad` atau nama lain.
+ */
+export function isTopLevelPriority(
+  priorityName: string,
+  priorities?: Priority[]
+): boolean {
+  const key = String(priorityName || "").trim().toLowerCase();
+  if (!key) return false;
+  const found = findMasterPriority(key, priorities);
+  if (found) return found.level === 1;
+  if (priorities && priorities.length > 0) return false;
+  return key === "critical" || key === "urgent";
+}
+
+/**
+ * Kembalikan label tampilan priority sesuai kapitalisasi di master data Settings.
+ */
+export function getPriorityLabel(
+  priorityName: string,
+  priorities?: Priority[]
+): string {
+  const raw = String(priorityName || "").trim();
+  const found = findMasterPriority(raw, priorities);
+  if (found?.name) return found.name;
+  if (!raw) return "Medium";
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+/**
+ * Ambil warna priority secara dinamis dari master data Priority,
+ * fallback ke palet bawaan (mis. `critical` historis) bila master berubah.
+ */
+export function getPriorityColor(
+  priorityName: string,
+  priorities?: Priority[]
+): string {
+  const key = String(priorityName || "").trim().toLowerCase();
+  const found = findMasterPriority(key, priorities);
+  if (found?.color?.trim()) {
+    return found.color.trim();
+  }
+  if (DEFAULT_PRIORITY_COLORS[key]) {
+    return DEFAULT_PRIORITY_COLORS[key];
+  }
+  if (found?.level === 1) return "#ef4444";
+  return "#94a3b8";
+}
+
+/**
+ * Hitung inline style badge priority (`backgroundColor`, `color`, `borderColor`)
+ * mengikuti warna dari master data Priority / palet bawaan.
+ */
+export function getPriorityBadgeStyle(
+  priorityName: string,
+  priorities?: Priority[]
+): CSSProperties {
+  const resolved = getPriorityColor(priorityName, priorities);
+  const hex = expandHexColor(resolved);
+  if (hex) {
+    return {
+      backgroundColor: `${hex}1a`,
+      color: hex,
+      borderColor: `${hex}40`,
+    };
+  }
+  return {
+    backgroundColor: `color-mix(in srgb, ${resolved} 14%, transparent)`,
+    color: resolved,
+    borderColor: `color-mix(in srgb, ${resolved} 32%, transparent)`,
+  };
 }
 
 // ─────────────────────────────────────────────
@@ -40,21 +145,24 @@ export function getStatusColor(statusName: string, statuses: Status[]): string {
  */
 export function getPriorityClass(
   priority: string,
-  styles: Record<string, string>
+  styles: Record<string, string>,
+  priorities?: Priority[]
 ): string {
-  const p = priority.toLowerCase();
-  switch (p) {
-    case "critical":
-      return styles.priorityCritical ?? "";
-    case "high":
-      return styles.priorityHigh ?? "";
-    case "medium":
-      return styles.priorityMedium ?? "";
-    case "low":
-      return styles.priorityLow ?? "";
-    default:
-      return "";
+  const p = String(priority || "").trim().toLowerCase();
+  const found = findMasterPriority(p, priorities);
+  if (found?.level === 1 || p === "critical" || p === "urgent") {
+    return styles.priorityCritical ?? "";
   }
+  if (found?.level === 2 || p === "high") {
+    return styles.priorityHigh ?? "";
+  }
+  if (found?.level === 3 || p === "medium") {
+    return styles.priorityMedium ?? "";
+  }
+  if (found?.level === 4 || p === "low") {
+    return styles.priorityLow ?? "";
+  }
+  return "";
 }
 
 /**
@@ -160,4 +268,57 @@ export function isResolvedStatus(status: string): boolean {
 export function canTakeTicket(status: string): boolean {
   const s = String(status || "").toLowerCase().trim();
   return !["resolved", "closed", "completed"].includes(s);
+}
+
+/**
+ * Cek apakah definisi master status merupakan status awal "New".
+ */
+export function isDefaultNewStatus(statusDef: {
+  name?: string;
+  isDefault?: boolean;
+  filterGroup?: string | null;
+}): boolean {
+  return Boolean(
+    statusDef?.isDefault ||
+    String(statusDef?.name || "").trim().toLowerCase() === "new" ||
+    statusDef?.filterGroup === "new"
+  );
+}
+
+/**
+ * Cek apakah tiket sudah terkunci dari status awal "New" (pernah diambil,
+ * memiliki assignee, atau statusnya saat ini bukan "New").
+ */
+export function isTicketLockedFromNew(ticket: {
+  status?: string;
+  takenAt?: unknown;
+  assignedToId?: unknown;
+}): boolean {
+  return Boolean(
+    ticket?.takenAt ||
+    ticket?.assignedToId ||
+    String(ticket?.status || "").trim().toLowerCase() !== "new"
+  );
+}
+
+/**
+ * Urutkan status sesuai alur kerja dan sembunyikan status "New" bila tiket
+ * sudah terkunci agar user tidak memicu penolakan 400/409 dari backend.
+ */
+export function getSelectableStatusesForTicket<
+  T extends { name: string; isDefault?: boolean; filterGroup?: string | null }
+>(
+  statuses: T[],
+  ticket: { status?: string; takenAt?: unknown; assignedToId?: unknown }
+): T[] {
+  const lockedFromNew = isTicketLockedFromNew(ticket);
+  const currentLower = String(ticket?.status || "").trim().toLowerCase();
+  return sortStatusesByWorkflow(statuses).filter(
+    (s) =>
+      !(
+        lockedFromNew &&
+        isDefaultNewStatus(s) &&
+        String(s.name || "").trim().toLowerCase() !== currentLower
+      )
+  );
 }

@@ -298,6 +298,7 @@ export const ticketsApi = {
         priority?: string;
         category?: string;
         assignedTo?: string;
+        involvedTo?: string | number;
         search?: string;
         is_resolved?: boolean;
         is_pending?: boolean;
@@ -308,7 +309,7 @@ export const ticketsApi = {
         date?: string;
         page?: number;
         per_page?: number;
-    }) => {
+    }, signal?: AbortSignal) => {
         const params = new URLSearchParams();
         if (filters) {
             Object.entries(filters).forEach(([key, value]) => {
@@ -319,7 +320,8 @@ export const ticketsApi = {
         }
         const queryString = params.toString();
         return apiRequest<{ success: boolean; tickets: Ticket[]; total: number; page?: number; per_page?: number }>(
-            `/tickets${queryString ? `?${queryString}` : ''}`
+            `/tickets${queryString ? `?${queryString}` : ''}`,
+            signal ? { signal } : undefined
         );
     },
 

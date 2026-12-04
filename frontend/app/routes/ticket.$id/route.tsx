@@ -219,6 +219,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
             <TicketInfoCard
               ticket={ticket}
               statuses={statuses}
+              priorities={priorities}
               isPublic={isPublic}
               onStaffClick={actions.handleStaffClick}
             />
