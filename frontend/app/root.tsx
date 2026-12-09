@@ -7,6 +7,7 @@ import colorSchemeApi from "@dazl/color-scheme/client?url";
 import { setupPWAUpdatePrompt } from "./components/reload-prompt";
 import { PwaDownloadBanner } from "./components/pwa-install-prompt";
 import { NetworkStatusBanner } from "./components/network-status-banner";
+import { PushEnableBanner } from "./components/push-enable-banner";
 import { captureInstallPrompt } from "./hooks/use-pwa-install";
 import { getBaseUrl, publicAsset } from "./utils/asset";
 
@@ -111,6 +112,7 @@ export default function App() {
   return (
     <>
       <NetworkStatusBanner />
+      <PushEnableBanner />
       <Outlet />
       <PwaDownloadBanner />
     </>
