@@ -92,7 +92,16 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       agents,
       priorities: (prioritiesRes.data?.data || []) as Priority[],
       statuses: ((statusesRes.data?.data || []) as Status[]).filter(s => s.showOnItHelpdesk !== false),
-      categories: (categoriesRes.data?.data || []) as Category[],
+      categories: ((categoriesRes.data?.data || []) as Category[]).filter((c) => {
+        // Samakan dengan form submit (submit-ticket): hanya kategori aktif
+        // milik tim tiket ini, plus kategori bersama (tanpa teamId).
+        // Kategori tiket saat ini selalu disertakan agar nilainya tidak
+        // hilang dari daftar pilihan.
+        if (ticket?.category && c.name === ticket.category) return true;
+        if (!c.isActive) return false;
+        if (ticket?.teamId == null) return true;
+        return !c.teamId || String(c.teamId) === String(ticket.teamId);
+      }),
       holidays: (holidaysRes.data?.data || []),
     };
   });
