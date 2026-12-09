@@ -125,6 +125,28 @@ class NotificationService:
                 f"{ticket.ticket_code or ticket.id}: {ticket.title}",
             )
 
+    # ── Tiket baru ──
+    @staticmethod
+    def notify_new_ticket(ticket):
+        """Semua agent (Staff & Administrator) di tim pemilik tiket menerima
+        notifikasi New Ticket + web push.
+
+        Dipanggil SETELAH commit pembuatan tiket, jadi fungsi ini
+        meng-commit notifikasinya sendiri — commit itu sekaligus memicu
+        dispatch web push yang didaftarkan push() via after_commit.
+        Role Management tidak termasuk (view-only, sesuai get_agents).
+        """
+        from app.services.user_service import UserService
+        recipients = UserService.get_agents(team_id=ticket.team_id)
+        for user in recipients:
+            NotificationService.push(
+                user.id, ticket, 'new_ticket',
+                'New Ticket',
+                f"{ticket.ticket_code or ticket.id}: {ticket.title}",
+            )
+        if recipients:
+            db.session.commit()
+
     # ── Admin override ──
     @staticmethod
     def notify_admin_assignee_change(ticket, admin_user, prev_assignee_id, new_assignee_id, reason,

@@ -784,6 +784,18 @@ class TicketService:
             # If everything succeeded, commit the whole transaction
             db.session.commit()
 
+            # Push notifikasi tiket baru ke agent tim terkait (non-blocking;
+            # kegagalan tidak boleh menggagalkan pembuatan tiket)
+            try:
+                from app.services.notification_service import NotificationService
+                NotificationService.notify_new_ticket(ticket)
+            except Exception as notif_err:
+                import logging
+                logging.getLogger(__name__).error(
+                    f"[Push] Unexpected error notifying new ticket "
+                    f"{ticket.ticket_code}: {notif_err}"
+                )
+
             # Send email confirmation to submitter (non-blocking)
             try:
                 from app.services.email_service import EmailService
