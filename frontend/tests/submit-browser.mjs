@@ -17,7 +17,7 @@ const backendPort = await port();
 const frontendPort = await port();
 const api = `http://127.0.0.1:${backendPort}/api`;
 const origin = `http://127.0.0.1:${frontendPort}`;
-const base = `${origin}/it_ticket/frontend`;
+const base = origin;
 const jobs = [];
 let logs = '';
 function start(command, args, env = {}) {
@@ -26,9 +26,9 @@ function start(command, args, env = {}) {
   job.stderr.on('data', data => { logs += data; });
   jobs.push(job);
 }
-async function ready(url) {
+async function ready(url, acceptError = false) {
   for (let i = 0; i < 600; i++) {
-    try { if ((await fetch(url)).ok) return; } catch {}
+    try { const response = await fetch(url); if (response.ok || acceptError) return; } catch {}
     if (jobs.some(job => job.exitCode !== null)) throw new Error(logs);
     await new Promise(resolve => setTimeout(resolve, 200));
   }
@@ -41,11 +41,15 @@ try {
   start(process.execPath, ['node_modules/@react-router/serve/bin.js', 'build/server/index.js'], {
     NODE_ENV: 'production', PORT: String(frontendPort), HOST: '127.0.0.1', API_URL: api, SESSION_SECRET: 'test-only-session-secret',
   });
-  await ready(`${base}/`);
+  await ready(`${base}/`, true);
   browser = await chromium.launch();
   const page = await browser.newPage({ timezoneId: 'Asia/Jakarta' });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  const manifest = await (await fetch(`${origin}/manifest.webmanifest`)).json();
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.id, '/');
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     return url.origin === origin ? route.continue() : route.abort();
@@ -55,7 +59,7 @@ try {
     ['Request Corcom', '/corcom/submit-ticket', 'COC', 'Graphic Design'],
   ]) {
     await page.goto(`${base}/`);
-    assert.equal(await page.getByRole('link', { name: label, exact: true }).getAttribute('href'), `/it_ticket/frontend${path}`);
+    assert.equal(await page.getByRole('link', { name: label, exact: true }).getAttribute('href'), path);
     await page.getByRole('link', { name: label, exact: true }).click();
     await page.waitForURL(`${base}${path}`);
     await page.getByText(label, { exact: true }).waitFor();
@@ -98,7 +102,7 @@ try {
   }
   const redirected = await fetch(`${base}/submit-ticket?teamId=7`, { redirect: 'manual' });
   assert.equal(redirected.status, 302);
-  assert.equal(redirected.headers.get('Location'), '/it_ticket/frontend/corcom/submit-ticket');
+  assert.equal(redirected.headers.get('Location'), '/corcom/submit-ticket');
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(`${base}/`);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -106,8 +110,9 @@ try {
     assert.equal(await page.getByRole(label.startsWith('Request') ? 'link' : 'button', { name: label, exact: true }).isVisible(), true);
   }
   assert.deepEqual(errors, []);
-  console.log('PASS: production basename legacy redirect, mobile CTAs, no browser runtime errors');
+  console.log('PASS: production root URL and manifest, legacy redirect, mobile CTAs, no browser runtime errors');
   await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active), null, { timeout: 30000 });
+  assert.equal(await page.evaluate(async () => new URL((await navigator.serviceWorker.getRegistration()).scope).pathname), '/');
   await page.reload();
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.evaluate(async () => {

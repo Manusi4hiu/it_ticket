@@ -91,7 +91,15 @@ export default function App() {
           scope: BASE_URL,
           ...(import.meta.env.DEV ? { type: "module" as const } : {}),
         })
-        .then(() => setupPWAUpdatePrompt())
+        .then(async () => {
+          setupPWAUpdatePrompt();
+          const legacyScope = new URL("/it_ticket/frontend/", window.location.origin).href;
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(
+            registrations.filter((registration) => registration.scope === legacyScope)
+              .map((registration) => registration.unregister()),
+          );
+        })
         .catch((err) => {
           if (import.meta.env.DEV) {
             console.warn("[PWA] Service Worker registration failed:", err);
