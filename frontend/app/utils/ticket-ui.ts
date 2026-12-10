@@ -161,3 +161,28 @@ export function canTakeTicket(status: string): boolean {
   const s = String(status || "").toLowerCase().trim();
   return !["resolved", "closed", "completed"].includes(s);
 }
+
+/**
+ * Filter master kategori agar hanya kategori aktif milik team terkait (atau global `teamId == null`) yang tampil.
+ */
+export function filterCategoriesForTeam<
+  T extends { isActive?: boolean; teamId?: number | string | null }
+>(categories: T[], teamId?: number | string | null): T[] {
+  const active = categories.filter((c) => c.isActive !== false);
+  if (teamId === undefined || teamId === null || teamId === "" || teamId === "all") {
+    return active;
+  }
+  const target = String(teamId);
+  return active.filter((c) => !c.teamId || String(c.teamId) === target);
+}
+
+/**
+ * Cek apakah tiket milik tim CORCOM / Graphic Design (jadwal 24/7, tanpa jam kerja IT).
+ */
+export function isCocTicket(
+  ticket?: { teamCode?: string | null; category?: string | null } | null
+): boolean {
+  if (!ticket) return false;
+  if (ticket.teamCode) return String(ticket.teamCode).toUpperCase() === "COC";
+  return String(ticket.category || "").toLowerCase().includes("design");
+}

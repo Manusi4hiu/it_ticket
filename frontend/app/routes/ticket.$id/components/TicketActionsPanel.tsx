@@ -235,9 +235,17 @@ export function TicketActionsPanel({
             {canEditTicket ? (
               <Select value={category} onValueChange={onCategoryChange}>
                 <SelectTrigger id="category">
-                  <SelectValue />
+                  <SelectValue placeholder={category} />
                 </SelectTrigger>
                 <SelectContent>
+                  {ticket.category &&
+                    !categories.some(
+                      (c) => c.name.toLowerCase() === ticket.category.toLowerCase()
+                    ) && (
+                      <SelectItem value={ticket.category} disabled>
+                        {ticket.category} (Legacy / Lintas Tim)
+                      </SelectItem>
+                    )}
                   {categories.map((c) => (
                     <SelectItem key={c.id} value={c.name}>
                       {c.name}

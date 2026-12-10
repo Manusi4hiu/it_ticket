@@ -32,7 +32,9 @@ def test_combined_workspace_flow():
         db.session.add_all(users + [
             Department(name='Finance', code='FIN'),
             Category(name='Hardware', team_id=2, is_active=True),
+            Category(name='Software', team_id=2, is_active=True),
             Category(name='Artwork', team_id=7, is_active=True),
+            Category(name='Other', team_id=None, is_active=True),
             Status(name='New', is_default=True, filter_group='new'),
             Status(name='Assigned', filter_group='progress'),
             Status(name='In Progress', filter_group='progress'),
@@ -103,6 +105,83 @@ def test_combined_workspace_flow():
         log = BreakLog.query.filter_by(user_id=users[0].id).one()
         assert log.duration_seconds == 3600
         assert not users[0].is_on_break
-        print('PASS: login, team isolation, stats, shared tracking, IT assignment SLA, COC deadline/push dedupe, break cap')
+        # Regression: legacy COC ticket without deadline must NOT receive IT SLA on update_ticket
+        legacy_coc = Ticket(
+            ticket_code='LEG-001',
+            title='Legacy COC without deadline',
+            description='Pre-deadline migration ticket',
+            status='Assigned',
+            priority='high',
+            category='Artwork',
+            submitter_name='Requester',
+            team_id=coc.id,
+            assigned_to_id=users[1].id,
+            sla_deadline=None,
+        )
+        db.session.add(legacy_coc)
+        db.session.commit()
+        upd_res = client.put(
+            f'/api/tickets/{legacy_coc.id}',
+            headers=headers['coc'],
+            json={'status': 'In Progress', 'reason': 'mulai kerjakan'},
+        )
+        assert upd_res.status_code == 200, upd_res.json
+        assert upd_res.json['ticket']['slaDeadline'] is None, upd_res.json
+        # Regression: update_ticket must reject cross-team categories while allowing same-team updates
+        bad_it_cat = client.put(
+            f"/api/tickets/{tickets['IT']['id']}",
+            headers=headers['it'],
+            json={'category': 'Artwork'},
+        )
+        assert bad_it_cat.status_code == 400, bad_it_cat.json
+        bad_coc_cat = client.put(
+            f"/api/tickets/{tickets['COC']['id']}",
+            headers=headers['coc'],
+            json={'category': 'Hardware'},
+        )
+        assert bad_coc_cat.status_code == 400, bad_coc_cat.json
+        ok_it_cat = client.put(
+            f"/api/tickets/{tickets['IT']['id']}",
+            headers=headers['it'],
+            json={'category': 'Software'},
+        )
+        assert ok_it_cat.status_code == 200 and ok_it_cat.json['ticket']['category'] == 'Software', ok_it_cat.json
+        ok_global_cat = client.put(
+            f"/api/tickets/{tickets['COC']['id']}",
+            headers=headers['coc'],
+            json={'category': 'Other'},
+        )
+        assert ok_global_cat.status_code == 200 and ok_global_cat.json['ticket']['category'] == 'Other', ok_global_cat.json
+        # Regression: COC tickets can be resolved 24/7 (e.g. Sunday 10:00 WIB) while IT tickets stay restricted to working hours
+        from app.models.ticket import TicketNote
+        sunday_wib_iso = '2026-12-06T03:00:00Z'  # Sunday 10:00 WIB
+        future_iso = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        # COC future timestamp still rejected
+        coc_future = client.put(
+            f'/api/tickets/{legacy_coc.id}/status',
+            headers=headers['coc'],
+            json={'status': 'Resolved', 'resolutionSummary': 'Future attempt', 'resolvedAt': future_iso},
+        )
+        assert coc_future.status_code == 409, coc_future.json
+        # COC Sunday resolve succeeds
+        coc_sunday = client.put(
+            f'/api/tickets/{legacy_coc.id}/status',
+            headers=headers['coc'],
+            json={'status': 'Resolved', 'resolutionSummary': 'Selesai di hari Minggu', 'resolvedAt': sunday_wib_iso},
+        )
+        assert coc_sunday.status_code == 200, coc_sunday.json
+        assert coc_sunday.json['ticket']['status'] == 'Resolved'
+        assert coc_sunday.json['ticket']['resolvedAt'] is not None
+        # IT Sunday resolve still rejected AND does not prematurely commit a resolved note
+        it_notes_before = TicketNote.query.filter_by(ticket_id=tickets['IT']['id']).count()
+        it_sunday = client.put(
+            f"/api/tickets/{tickets['IT']['id']}/status",
+            headers=headers['it'],
+            json={'status': 'Resolved', 'resolutionSummary': 'Sunday IT attempt', 'resolvedAt': sunday_wib_iso},
+        )
+        assert it_sunday.status_code == 409, it_sunday.json
+        it_notes_after = TicketNote.query.filter_by(ticket_id=tickets['IT']['id']).count()
+        assert it_notes_after == it_notes_before, f'Expected no premature note commit, got {it_notes_before} -> {it_notes_after}'
+        print('PASS: login, team isolation, stats, shared tracking, IT assignment SLA, COC deadline/push dedupe, break cap, legacy COC no-SLA, category team guard, COC 24/7 resolve')
         db.session.remove()
         db.drop_all()

@@ -41,6 +41,7 @@ import { runWithAuth, logout } from "~/services/session.service";
 import { setAuthToken } from "~/services/api.service";
 import { getTicketStats } from "~/services/ticket.service";
 import { isResolvedStatus, inferFilterGroup } from "~/utils/ticket-ui";
+import { getActiveTeamIdFromRequest } from "~/utils/team-cookie";
 import { TicketRow, MobileTicketCard } from "./components/TicketRow";
 import styles from "./style.module.css";
 
@@ -51,7 +52,7 @@ import styles from "./style.module.css";
 export async function loader({ request }: Route.LoaderArgs) {
   return runWithAuth(request, async (session) => {
     // Fetch data personal secara paralel
-    const [activeResponse, pendingResponse, completedResponse, agents, statusResponse, prioritiesResponse, stats] =
+    const [activeResponse, pendingResponse, completedResponse, agents, statusResponse, prioritiesResponse, stats, teamsResponse] =
       await Promise.all([
         getTickets({ assignedTo: session.userId, is_resolved: false, is_pending: false, page: 1, per_page: 15 }),
         getTickets({ assignedTo: session.userId, is_resolved: false, is_pending: true, page: 1, per_page: 15 }),
@@ -60,7 +61,57 @@ export async function loader({ request }: Route.LoaderArgs) {
         settingsApi.getStatuses(),
         settingsApi.getPriorities(),
         getTicketStats(true), // Personal stats
+        settingsApi.getTeams(),
       ]);
+
+    // Tujuan tombol "Manual Ticket" mengikuti tim MILIK user. Kandidat tim
+    // aktif (URL → cookie → lastActiveTeamId sesi) hanya dipakai bila user
+    // memang anggota tim tersebut — cookie/URL basi dari sesi user lain di
+    // browser yang sama tidak boleh mengarahkan staff COC ke form IT. Form
+    // submit dibedakan per pathname: /submit-ticket = IT,
+    // /corcom/submit-ticket = COC.
+    const teams = (teamsResponse.data?.data || []) as any[];
+    const me: any = (agents as any[]).find((a: any) => String(a.id) === String(session.userId));
+    const normalizeTeamKeys = (value: any): string[] => {
+      if (value == null) return [];
+      if (Array.isArray(value)) {
+        return value.flatMap((v: any) =>
+          v && typeof v === "object"
+            ? [v.id != null ? String(v.id) : "", v.code ? String(v.code).toUpperCase() : ""].filter(Boolean)
+            : [String(v)]
+        );
+      }
+      return String(value).split(",").map((s: string) => s.trim()).filter(Boolean);
+    };
+    const myTeamKeys = new Set<string>([
+      ...normalizeTeamKeys((session as any).teams),
+      ...normalizeTeamKeys(me?.teams),
+      ...normalizeTeamKeys(me?.teamIds ?? me?.team_ids),
+    ]);
+    const isMemberTeam = (t: any) =>
+      !!t && (myTeamKeys.has(String(t.id)) || myTeamKeys.has(String(t.code).toUpperCase()));
+    const cocTeam = teams.find((t: any) => t.code?.toUpperCase() === "COC");
+    const itTeam = teams.find((t: any) => t.code?.toUpperCase() === "IT");
+    const candidates = [
+      getActiveTeamIdFromRequest(request),
+      session.lastActiveTeamId != null && String(session.lastActiveTeamId) !== "" ? String(session.lastActiveTeamId) : null,
+    ].filter(Boolean) as string[];
+    let chosenTeam: any = null;
+    for (const c of candidates) {
+      const t = teams.find(
+        (x: any) => String(x.id) === String(c) || String(x.code).toUpperCase() === String(c).toUpperCase()
+      );
+      if (t && isMemberTeam(t)) {
+        chosenTeam = t;
+        break;
+      }
+    }
+    if (!chosenTeam) {
+      if (isMemberTeam(cocTeam) && !isMemberTeam(itTeam)) chosenTeam = cocTeam;
+      else if (isMemberTeam(itTeam)) chosenTeam = itTeam;
+      else if (isMemberTeam(cocTeam)) chosenTeam = cocTeam;
+    }
+    const manualTicketPath = chosenTeam?.code?.toUpperCase() === "COC" ? "/corcom/submit-ticket" : "/submit-ticket";
 
     return {
       session,
@@ -74,6 +125,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false),
       priorities: (prioritiesResponse.data?.data || []).filter((p: any) => p.isActive !== false),
       stats,
+      manualTicketPath,
     };
   });
 }
@@ -111,6 +163,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
     statuses,
     priorities,
     stats,
+    manualTicketPath,
   } = loaderData;
 
   const navigate = useNavigate();
@@ -431,7 +484,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
               {session.userRole !== "Management" && (
                 <button
                   type="button"
-                  onClick={() => navigate("/submit-ticket")}
+                  onClick={() => navigate(manualTicketPath)}
                   className={styles.createTicketBtn}
                 >
                   <Plus size={14} />
@@ -512,7 +565,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
               <div className={styles.desktopActionContainer}>
                 <button
                   type="button"
-                  onClick={() => navigate("/submit-ticket")}
+                  onClick={() => navigate(manualTicketPath)}
                   className={styles.createTicketBtn}
                 >
                   <Plus size={14} />

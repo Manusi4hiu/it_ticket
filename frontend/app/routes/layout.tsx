@@ -63,8 +63,11 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
     }
     const handler = (e: any) => {
       const newId = e.detail?.teamId;
-      if (newId) {
-        setStoredTeamId(newId);
+      if (!newId || newId === "all") {
+        setStoredTeamId(null);
+        setActiveTeamId(null);
+      } else {
+        setStoredTeamId(String(newId));
       }
     };
     window.addEventListener("app-team-changed", handler);
@@ -72,14 +75,18 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   }, []);
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
-  const urlTeamId = searchParams.get('teamId');
+  const rawUrlTeamId = searchParams.get('teamId');
+  const urlTeamId = rawUrlTeamId && rawUrlTeamId !== "all" ? rawUrlTeamId : null;
 
   useEffect(() => {
     if (urlTeamId) {
       setActiveTeamId(urlTeamId);
       setStoredTeamId(urlTeamId);
+    } else if (rawUrlTeamId === "all") {
+      setActiveTeamId(null);
+      setStoredTeamId(null);
     }
-  }, [urlTeamId]);
+  }, [urlTeamId, rawUrlTeamId]);
 
   const activeTeamId = urlTeamId || storedTeamId || initialActiveTeamId;
   const teamQuery = activeTeamId ? `?teamId=${activeTeamId}` : "";
@@ -106,6 +113,8 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
 
   // Role yang boleh melihat Dev Board (Management view-only) — HANYA jika workspace IT aktif
   const isInIT = activeTeam ? activeTeam.code === 'IT' : teams.some(t => t.code === 'IT');
+  // Calendar di navbar mode helpdesk: workspace COC (semua role) + workspace IT untuk Staff/Administrator.
+  const showHelpdeskCalendar = isCoc || (isInIT && (session?.userRole === 'Staff' || isAdministrator));
   const canAccessDevBoard = isAdministrator || ((session?.userRole === 'Staff' || session?.userRole === 'Management') && isInIT && !isCoc);
 
   const [isDevMode, setIsDevMode] = useState(false);
@@ -349,6 +358,15 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
                       <Users className={styles.navIcon} />
                       <span className={styles.navLabel}>Performance</span>
                     </NavLink>
+                    {showHelpdeskCalendar && (
+                      <NavLink
+                        to={`/calendar${teamQuery}`}
+                        className={() => `${styles.navLink} ${isPathActive('/calendar') ? styles.navLinkActive : ''}`}
+                      >
+                        <Calendar className={styles.navIcon} />
+                        <span className={styles.navLabel}>Calendar</span>
+                      </NavLink>
+                    )}
                     {(isAdministrator || session.userRole === 'Management') && (
                       <NavLink
                         to={`/analytics${teamQuery}`}
@@ -383,13 +401,6 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
                     >
                       <Users className={styles.navIcon} />
                       <span className={styles.navLabel}>Performance</span>
-                    </NavLink>
-                    <NavLink
-                      to={`/calendar${teamQuery}`}
-                      className={() => `${styles.navLink} ${isPathActive('/calendar') ? styles.navLinkActive : ''}`}
-                    >
-                      <Calendar className={styles.navIcon} />
-                      <span className={styles.navLabel}>Calendar</span>
                     </NavLink>
                     {isAdministrator && (
                       <NavLink

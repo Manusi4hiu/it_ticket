@@ -17,7 +17,13 @@ export const ACTIVE_TEAM_COOKIE_NAME = "app_active_team_id";
 export function getActiveTeamIdFromRequest(request: Request, url?: URL): string | null {
   const currentUrl = url || new URL(request.url);
   const param = currentUrl.searchParams.get("teamId");
-  if (param && param.trim()) {
+  if (
+    param &&
+    param.trim() &&
+    param.trim() !== "all" &&
+    param.trim() !== "undefined" &&
+    param.trim() !== "null"
+  ) {
     return param.trim();
   }
 
@@ -26,12 +32,12 @@ export function getActiveTeamIdFromRequest(request: Request, url?: URL): string 
   if (match) {
     try {
       const decoded = decodeURIComponent(match[1].trim());
-      if (decoded && decoded !== "undefined" && decoded !== "null") {
+      if (decoded && decoded !== "all" && decoded !== "undefined" && decoded !== "null") {
         return decoded;
       }
     } catch {
       const raw = match[1].trim();
-      if (raw && raw !== "undefined" && raw !== "null") {
+      if (raw && raw !== "all" && raw !== "undefined" && raw !== "null") {
         return raw;
       }
     }
@@ -64,7 +70,7 @@ export function getActiveTeamIdClient(): string | null {
   if (typeof window === "undefined") return null;
 
   const stored = localStorage.getItem(ACTIVE_TEAM_COOKIE_NAME);
-  if (stored && stored !== "undefined" && stored !== "null") {
+  if (stored && stored !== "all" && stored !== "undefined" && stored !== "null") {
     return stored;
   }
 
@@ -72,12 +78,12 @@ export function getActiveTeamIdClient(): string | null {
   if (match) {
     try {
       const decoded = decodeURIComponent(match[1].trim());
-      if (decoded && decoded !== "undefined" && decoded !== "null") {
+      if (decoded && decoded !== "all" && decoded !== "undefined" && decoded !== "null") {
         return decoded;
       }
     } catch {
       const raw = match[1].trim();
-      if (raw && raw !== "undefined" && raw !== "null") {
+      if (raw && raw !== "all" && raw !== "undefined" && raw !== "null") {
         return raw;
       }
     }

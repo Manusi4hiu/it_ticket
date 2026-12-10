@@ -27,6 +27,7 @@ import {
   getInitialWorkingDateTime,
   type HolidayLike,
 } from "~/utils/date";
+import { isCocTicket } from "~/utils/ticket-ui";
 import type { Agent } from "~/services/ticket.service";
 import type { Status } from "~/services/settings.service";
 import type { StaffInfo, CurrentUser } from "../types";
@@ -637,13 +638,17 @@ export function useTicketActions({
     setResolutionImage(null);
     setResolveCategory("");
     setResolveCategoryError("");
-    setResolveDate(getInitialWorkingDateTime(new Date(), holidays));
+    setResolveDate(
+      isCocTicket(ticket)
+        ? toDatetimeLocalString(new Date())
+        : getInitialWorkingDateTime(new Date(), holidays)
+    );
     setShowResolveDialog(true);
   };
 
   const handleSubmitResolution = async () => {
     if (resolveDate) {
-      const validation = validateWorkingHoursDateTime(resolveDate, holidays);
+      const validation = validateWorkingHoursDateTime(resolveDate, holidays, isCocTicket(ticket));
       if (!validation.valid) {
         setResolutionError(validation.error || "Waktu penyelesaian tidak valid.");
         return;
@@ -842,11 +847,16 @@ export function useTicketActions({
 
   const handleSaveResolvedAt = async () => {
     if (!editResolvedAtValue) return;
-    const validation = validateWorkingHoursDateTime(editResolvedAtValue, holidays);
+    const isCoc = isCocTicket(ticket);
+    const validation = validateWorkingHoursDateTime(editResolvedAtValue, holidays, isCoc);
     if (!validation.valid) {
       toast({
         title: "Waktu Tidak Valid",
-        description: validation.error || "Waktu penyelesaian harus di jam kerja (08:00 - 17:00 WIB, Senin - Jumat).",
+        description:
+          validation.error ||
+          (isCoc
+            ? "Waktu penyelesaian tidak boleh di masa depan."
+            : "Waktu penyelesaian harus di jam kerja (08:00 - 17:00 WIB, Senin - Jumat)."),
         variant: "destructive",
       });
       return;

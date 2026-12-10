@@ -30,7 +30,7 @@ import {
 import { settingsApi, type Status, type Category, type Priority, type Team } from "~/services/settings.service";
 import { usersApi } from "~/services/api.service";
 import { runWithAuth } from "~/services/session.service";
-import { sortStatusesByWorkflow, getStatusWorkflowRank, canTakeTicket, inferFilterGroup } from "~/utils/ticket-ui";
+import { sortStatusesByWorkflow, getStatusWorkflowRank, canTakeTicket, inferFilterGroup, filterCategoriesForTeam } from "~/utils/ticket-ui";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
 import styles from "./style.module.css";
 
@@ -106,8 +106,8 @@ export async function loader({ request }: Route.LoaderArgs) {
     agents,
     // Closed tetap di-hide dari halaman utama by design; status lain semua masuk
     statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
-    // Dropdown filter tersinkron master data: hanya yg Active (isActive !== false).
-    categories: ((categoryResponse.data?.data || []) as Category[]).filter((c: any) => c.isActive !== false),
+    // Dropdown filter tersinkron master data: hanya yang Active dan milik team aktif (atau Global).
+    categories: filterCategoriesForTeam((categoryResponse.data?.data || []) as Category[], selectedTeamId),
     priorities: ((priorityResponse.data?.data || []) as Priority[]).filter((p: any) => p.isActive !== false),
     stats: statsResponse,
     filters,
@@ -173,6 +173,8 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     }
     const next = new URLSearchParams(searchParams);
     next.set("teamId", newTeamId);
+    next.delete("category");
+    next.delete("assignedTo");
     next.delete("page");
     setSearchParams(next);
   };

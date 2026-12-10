@@ -525,12 +525,13 @@ class TicketService:
 
 
     @staticmethod
-    def validate_resolved_at_working_hours(dt):
+    def validate_resolved_at_working_hours(dt, allow_any_time=False):
         """Validate that a resolved_at datetime falls within business hours and working days.
         - Must not be in the future (with 2 min grace).
-        - Must be Monday - Friday.
-        - Must not be a registered holiday.
-        - Must be within work hours (e.g. 08:00 - 17:00 WIB).
+        - Unless allow_any_time=True (e.g. COC 24/7 tickets):
+          - Must be Monday - Friday.
+          - Must not be a registered holiday.
+          - Must be within work hours (e.g. 08:00 - 17:00 WIB).
         Returns normalized UTC naive datetime.
         """
         if not dt:
@@ -544,6 +545,9 @@ class TicketService:
 
         if dt_utc > now_utc + timedelta(minutes=2):
             raise ValueError("Waktu penyelesaian tidak boleh di masa depan (maksimal waktu sekarang).")
+
+        if allow_any_time:
+            return dt_utc.replace(tzinfo=None)
 
         wib_tz = timezone(timedelta(hours=7))
         dt_wib = dt_utc.astimezone(wib_tz)
@@ -567,6 +571,22 @@ class TicketService:
 
         return dt_utc.replace(tzinfo=None)
 
+    @staticmethod
+    def _validate_category_for_team(category_name, team_id):
+        """Ensure category exists, is active, and is global or owned by the ticket's team."""
+        clean_name = str(category_name or '').strip()
+        category_obj = Category.query.filter(db.func.lower(Category.name) == clean_name.lower()).first() if clean_name else None
+        effective_team_id = team_id
+        if effective_team_id is None:
+            it_team = Team.query.filter_by(code='IT').first()
+            effective_team_id = it_team.id if it_team else None
+        if (
+            not category_obj
+            or category_obj.is_active is False
+            or (category_obj.team_id is not None and category_obj.team_id != effective_team_id)
+        ):
+            raise ValueError("Category tidak tersedia untuk team ini")
+        return category_obj.name
 
     @staticmethod
     def create_ticket(data, image_url=None, idempotency_key=None, is_authenticated=False, **kwargs):
@@ -631,10 +651,7 @@ class TicketService:
 
         # 6b. Team pemilik ticket (workspace tujuan). Default IT bila kosong.
         team = TicketService._resolve_team(data)
-        category_obj = Category.query.filter(db.func.lower(Category.name) == category.lower()).first()
-        if not category_obj or not category_obj.is_active or category_obj.team_id not in (None, team.id):
-            raise ValueError("Category tidak tersedia untuk team ini")
-        category = category_obj.name
+        category = TicketService._validate_category_for_team(category, team.id)
 
         # 7. Mass Assignment Protection for unauthenticated creations
         if not is_authenticated:
@@ -1062,9 +1079,10 @@ class TicketService:
                 # Resolved -> Closed (mis. 2 hari kemudian) TIDAK menimpa resolved_at,
                 # agar resolution time/SLA tidak membengkak mengikuti waktu close.
                 was_done = str(old_status_name).strip().lower() in ('resolved', 'closed')
-                if not (was_done and ticket.resolved_at):
+                if not (was_done and ticket.resolved_at) and not data.get('resolvedAt'):
                     ticket.resolved_at = TicketService.validate_resolved_at_working_hours(
-                        datetime.now(timezone.utc)
+                        datetime.now(timezone.utc),
+                        allow_any_time=TicketService.is_graphic_design_ticket(ticket),
                     )
                 # Auto-mark unread SLA & Deadline notifications as read saat tiket selesai
                 try:
@@ -1118,7 +1136,8 @@ class TicketService:
         if 'category' in data:
             new_category_val = str(data['category']).strip()
             if new_category_val:
-                if new_category_val != str(ticket.category).strip():
+                if new_category_val.lower() != str(ticket.category or '').strip().lower():
+                    new_category_val = TicketService._validate_category_for_team(new_category_val, ticket.team_id)
                     # System note untuk Ticket History: selalu catat setiap
                     # perubahan (alasan hanya wajib untuk tiket taken).
                     if user_id:
@@ -1147,7 +1166,10 @@ class TicketService:
         if 'resolvedAt' in data and data['resolvedAt']:
             clean_str = str(data['resolvedAt']).replace('Z', '+00:00')
             dt_parsed = datetime.fromisoformat(clean_str)
-            ticket.resolved_at = TicketService.validate_resolved_at_working_hours(dt_parsed)
+            ticket.resolved_at = TicketService.validate_resolved_at_working_hours(
+                dt_parsed,
+                allow_any_time=TicketService.is_graphic_design_ticket(ticket),
+            )
 
         if 'deadline' in data or 'slaDeadline' in data:
             new_dl = data.get('deadline') or data.get('slaDeadline')
@@ -1289,22 +1311,8 @@ class TicketService:
                 except Exception as ne:
                     print('Warning: Failed to add collaborator note:', ne)
 
-        # Guard: Tiket yang sudah di-assign tapi belum memiliki SLA deadline wajib diinisialisasi
-        if ticket.assigned_to_id and not ticket.sla_deadline and str(ticket.status).strip().lower() not in ('resolved', 'closed'):
-            now_utc = datetime.now(timezone.utc)
-            if not ticket.taken_at:
-                ticket.taken_at = now_utc
-            hours = TicketService.get_sla_hours_for_ticket(ticket.priority, ticket.category)
-            ticket.sla_deadline = TicketService.calculate_business_deadline(now_utc, hours=hours)
-            if not ticket.first_responded_at:
-                ticket.first_responded_at = now_utc
-                if ticket.response_deadline:
-                    dl_aware = ticket.response_deadline if ticket.response_deadline.tzinfo else ticket.response_deadline.replace(tzinfo=timezone.utc)
-                    ticket.response_sla_status = 'breached' if now_utc > dl_aware else 'good'
-                else:
-                    ticket.response_sla_status = 'good'
-
-        # Guard: Tiket yang sudah di-assign tapi belum memiliki SLA deadline wajib diinisialisasi
+        # Guard: Tiket IT yang sudah di-assign tapi belum memiliki SLA deadline wajib diinisialisasi
+        # (kecuali COC/Design yang hanya memakai deadline eksplisit dari pembuat tiket).
         if ticket.assigned_to_id and not ticket.sla_deadline and str(ticket.status).strip().lower() not in ('resolved', 'closed') and not is_design:
             now_utc = datetime.now(timezone.utc)
             if not ticket.taken_at:
@@ -1702,6 +1710,7 @@ class TicketService:
                     is_internal=True,
                     is_system_note=True,
                     created_at=resolved_note_at,
+                    commit=False,
                 )
             else:
                 note_content = f"<p><strong>Status changed from {old_status_name} to {status}</strong></p>"
@@ -1714,7 +1723,8 @@ class TicketService:
                     content=note_content,
                     author_id=user_id,
                     is_internal=True,
-                    is_system_note=True
+                    is_system_note=True,
+                    commit=False,
                 )
 
         ticket.status = status
@@ -1747,7 +1757,10 @@ class TicketService:
                 datetime.fromisoformat(str(resolved_at_str).replace('Z', '+00:00'))
                 if resolved_at_str else datetime.now(timezone.utc)
             )
-            ticket.resolved_at = TicketService.validate_resolved_at_working_hours(dt_parsed)
+            ticket.resolved_at = TicketService.validate_resolved_at_working_hours(
+                dt_parsed,
+                allow_any_time=is_design_status,
+            )
 
         if status.lower() == 'resolved':
             if resolution_summary:
@@ -1766,7 +1779,8 @@ class TicketService:
                 content=f"<p><strong>Otomatis di-assign ke '{actor.full_name}' saat mengubah status ke '{status}'</strong></p>",
                 author_id=user_id,
                 is_internal=True,
-                is_system_note=True
+                is_system_note=True,
+                commit=False,
             )
 
         # Guard: Tiket yang sudah di-assign tapi belum memiliki SLA deadline wajib diinisialisasi
@@ -1837,7 +1851,7 @@ class TicketService:
         return ticket
 
     @staticmethod
-    def add_note(ticket_id, content, author_id, is_internal=False, image_url=None, is_system_note=False, created_at=None):
+    def add_note(ticket_id, content, author_id, is_internal=False, image_url=None, is_system_note=False, created_at=None, commit=True):
         ticket = Ticket.query.get(ticket_id)
         if not ticket:
             return None
@@ -1870,7 +1884,8 @@ class TicketService:
                     ticket.response_sla_status = 'good'
 
         ticket.updated_at = datetime.now(timezone.utc)
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return note
 
     @staticmethod

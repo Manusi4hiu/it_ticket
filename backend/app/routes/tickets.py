@@ -548,6 +548,8 @@ def update_ticket_status(ticket_id):
     try:
         ticket = TicketService.update_ticket_status(ticket.id, status, resolution_summary, resolved_at_str, reason, user_id, resolution_image_url)
     except ValueError as ve:
+        from app import db
+        db.session.rollback()
         # 409: aturan bisnis melarang transisi ini (mis. LOCK status New utk tiket yg pernah diambil)
         return jsonify({'success': False, 'error': str(ve)}), 409
 
