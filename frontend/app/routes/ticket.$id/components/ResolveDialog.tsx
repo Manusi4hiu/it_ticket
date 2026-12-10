@@ -91,6 +91,8 @@ interface ResolveDialogProps {
   onResolutionImageChange?: (file: File | null) => void;
   /** Daftar hari libur nasional untuk validasi jam kerja */
   holidays?: HolidayLike[];
+  /** Izinkan resolve 24/7 tanpa batasan jam kerja/hari libur (khusus tiket CORCOM) */
+  allowAnyTime?: boolean;
   /** Callback submit form resolve */
   onSubmit: () => void;
 }
@@ -114,6 +116,7 @@ export function ResolveDialog({
   resolutionImage,
   onResolutionImageChange,
   holidays,
+  allowAnyTime = false,
   onSubmit,
 }: ResolveDialogProps) {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -123,7 +126,9 @@ export function ResolveDialog({
     }
   };
 
-  const dateValidation = resolveDate ? validateWorkingHoursDateTime(resolveDate, holidays) : { valid: true };
+  const dateValidation = resolveDate
+    ? validateWorkingHoursDateTime(resolveDate, holidays, allowAnyTime)
+    : { valid: true };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -186,7 +191,9 @@ export function ResolveDialog({
                 required
               />
               <span style={{ fontSize: "0.72rem", color: "var(--color-neutral-10)", marginTop: "4px", display: "block" }}>
-                Jam kerja: {getWorkingHoursLabel()} (Senin - Jumat)
+                {allowAnyTime
+                  ? "Jadwal 24/7 (CORCOM) — dapat diselesaikan kapan saja hingga waktu saat ini"
+                  : `Jam kerja: ${getWorkingHoursLabel()} (Senin - Jumat)`}
               </span>
               {!dateValidation.valid && dateValidation.error && (
                 <p style={errorTextStyle}>{dateValidation.error}</p>

@@ -333,15 +333,37 @@ export function formatDeadlineRemaining(
 }
 
 /**
+ * Menghitung durasi kalender 24/7 (tanpa memotong jam kerja / hari libur),
+ * digunakan untuk tiket CORCOM (COC).
+ */
+export function formatCalendarDuration(startDate: Date | string, endDate: Date | string): string {
+  const start = startDate instanceof Date ? startDate : new Date(startDate);
+  const end = endDate instanceof Date ? endDate : new Date(endDate);
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) return "0h 0m";
+  const diffMs = Math.max(0, end.getTime() - start.getTime());
+  const totalMins = Math.floor(diffMs / 60000);
+  const hours = Math.floor(totalMins / 60);
+  const minutes = totalMins % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remH = hours % 24;
+    return `${days}d ${remH}h`;
+  }
+  return `${hours}h ${minutes}m`;
+}
+
+/**
  * Validasi apakah input tanggal dan jam resolusi valid sesuai aturan bisnis:
  * 1. Tidak boleh di masa depan (maksimal sekarang).
- * 2. Hanya bisa di hari kerja (Senin - Jumat).
- * 3. Tidak boleh di hari libur nasional.
- * 4. Jam harus berada dalam rentang 08:00 - 17:00 WIB.
+ * 2. Kecuali allowAnyTime=true (tiket CORCOM 24/7):
+ *    - Hanya bisa di hari kerja (Senin - Jumat).
+ *    - Tidak boleh di hari libur nasional.
+ *    - Jam harus berada dalam rentang 08:00 - 17:00 WIB.
  */
 export function validateWorkingHoursDateTime(
   dateInput: Date | string,
   holidays?: HolidayLike[],
+  allowAnyTime: boolean = false,
 ): { valid: boolean; error?: string } {
   if (!dateInput) {
     return { valid: false, error: "Waktu penyelesaian wajib diisi." };
@@ -355,6 +377,10 @@ export function validateWorkingHoursDateTime(
   const now = new Date();
   if (d.getTime() > now.getTime() + 60000) {
     return { valid: false, error: "Waktu penyelesaian tidak boleh di masa depan (maksimal sekarang)." };
+  }
+
+  if (allowAnyTime) {
+    return { valid: true };
   }
 
   const day = d.getDay();

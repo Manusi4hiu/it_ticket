@@ -20,6 +20,7 @@ import { usersApi } from "~/services/api.service";
 import { settingsApi, type Category, type Priority, type Status, type Department, type Team } from "~/services/settings.service";
 import { runWithRole } from "~/services/session.service";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
+import { filterCategoriesForTeam } from "~/utils/ticket-ui";
 import type { Route } from "./+types/route";
 import styles from "./style.module.css";
 
@@ -167,7 +168,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   // Master hanya yang aktif (isActive !== false) — sama dengan aturan dropdown Tickets.
   // Status tambahan: hanya yang muncul di IT Helpdesk (bukan Development board).
-  const categories = ((categoriesRes.data?.data || []) as Category[]).filter((c) => c.isActive !== false);
+  const categories = filterCategoriesForTeam((categoriesRes.data?.data || []) as Category[], selectedTeamId);
   const priorities = ((prioritiesRes.data?.data || []) as Priority[]).filter((p) => p.isActive !== false);
   const statuses = ((statusesRes.data?.data || []) as Status[]).filter((s) => s.showOnItHelpdesk !== false);
   const departments = ((departmentsRes.data?.data || []) as Department[]).filter((d) => d.isActive !== false);
