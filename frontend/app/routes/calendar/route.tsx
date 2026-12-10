@@ -63,6 +63,8 @@ import { runWithAuth } from "~/services/session.service";
 import { ReasonDialog } from "~/routes/ticket.$id/components/ReasonDialog";
 
 import { ResolveDialog } from "~/routes/ticket.$id/components/ResolveDialog";
+import { TransferDialog } from "~/routes/ticket.$id/components/TransferDialog";
+import { toast } from "~/hooks/use-toast";
 import {
   isWorkingDay,
   validateWorkingHoursDateTime,
@@ -234,6 +236,14 @@ export default function TicketCalendar() {
   const [showReasonDialog, setShowReasonDialog] = useState(false);
 
   const [showResolveDialog, setShowResolveDialog] = useState(false);
+
+  // Oper (transfer) tiket yang sudah dipegang staff lain wajib disertai alasan
+
+  const [showTransferDialog, setShowTransferDialog] = useState(false);
+
+  const [transferReason, setTransferReason] = useState("");
+
+  const [transferTarget, setTransferTarget] = useState<{ agentId: string; agentName: string } | null>(null);
 
   const [pendingStatusUpdate, setPendingStatusUpdate] = useState<{ ticketId: string; targetStatus: string } | null>(
     null,
@@ -761,21 +771,91 @@ export default function TicketCalendar() {
 
   // Handle change assignee inside detail modal
 
-  const handleAssignChange = async (agentIdStr: string) => {
-    if (!selectedTicket) return;
-
-    const agentId = agentIdStr === "unassigned" ? null : agentIdStr;
+  const runAssign = async (agentId: string | null, reason?: string): Promise<boolean> => {
+    if (!selectedTicket) return false;
 
     try {
-      const updated = await assignTicket(selectedTicket.id.toString(), agentId);
+      const updated = await assignTicket(selectedTicket.id.toString(), agentId, reason);
 
       if (updated) {
         setTickets((prev) => prev.map((t) => (t.id === selectedTicket.id ? updated : t)));
 
         setSelectedTicket(updated);
+
+        return true;
       }
     } catch (err) {
       console.error("Failed to assign ticket:", err);
+    }
+
+    toast({
+      title: "Gagal mengubah assignee",
+      description: "Perubahan assignee ditolak server. Muat ulang halaman lalu coba lagi.",
+      variant: "destructive",
+    });
+
+    return false;
+  };
+
+  const handleAssignChange = async (agentIdStr: string) => {
+    if (!selectedTicket) return;
+
+    // Tiket yang sudah pernah diambil tidak boleh dikembalikan ke pool unassigned
+
+    if (agentIdStr === "unassigned") {
+      if (selectedTicket.assignedToId) {
+        toast({
+          title: "Tidak bisa melepas assignee",
+          description: "Tiket yang sudah diambil tidak bisa dikembalikan ke Unassigned. Gunakan oper ke staff lain dengan alasan.",
+          variant: "destructive",
+        });
+      }
+
+      return;
+    }
+
+    const holderId = selectedTicket.assignedToId ? String(selectedTicket.assignedToId) : null;
+
+    // Oper ke staff lain (tiket sudah dipegang) → wajib isi alasan lewat dialog
+
+    if (holderId && holderId !== agentIdStr) {
+      const agent = (agents as Agent[]).find((a) => String(a.id) === agentIdStr);
+
+      setTransferTarget({ agentId: agentIdStr, agentName: agent?.name || "staff lain" });
+
+      setTransferReason("");
+
+      setShowTransferDialog(true);
+
+      return;
+    }
+
+    // Pengambilan pertama (unassigned → staff) tidak perlu alasan
+
+    await runAssign(agentIdStr);
+  };
+
+  const handleSubmitTransfer = async () => {
+    if (!transferTarget) return;
+
+    if (!transferReason.trim()) {
+      toast({
+        title: "Alasan wajib diisi",
+        description: "Jelaskan mengapa tiket ini dioper ke staff lain.",
+        variant: "destructive",
+      });
+
+      return;
+    }
+
+    const ok = await runAssign(transferTarget.agentId, transferReason.trim());
+
+    if (ok) {
+      setShowTransferDialog(false);
+
+      setTransferTarget(null);
+
+      setTransferReason("");
     }
   };
 
@@ -1712,9 +1792,11 @@ export default function TicketCalendar() {
                       value={selectedTicket.assignedToId ? selectedTicket.assignedToId.toString() : "unassigned"}
                       onChange={(e) => handleAssignChange(e.target.value)}
                     >
-                      <option value="unassigned" className={styles.selectOption}>
-                        Unassigned
-                      </option>
+                      {!selectedTicket.assignedToId && (
+                        <option value="unassigned" className={styles.selectOption}>
+                          Unassigned
+                        </option>
+                      )}
 
                       {agents.map((agent: Agent) => (
                         <option key={agent.id} value={agent.id.toString()} className={styles.selectOption}>
@@ -1774,6 +1856,27 @@ export default function TicketCalendar() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Transfer Dialog — alasan oper wajib saat mengganti assignee tiket yang sudah dipegang */}
+
+      <TransferDialog
+        open={showTransferDialog}
+        onOpenChange={(open) => {
+          setShowTransferDialog(open);
+
+          if (!open) {
+            setTransferTarget(null);
+
+            setTransferReason("");
+          }
+        }}
+        reason={transferReason}
+        onReasonChange={setTransferReason}
+        onSubmit={handleSubmitTransfer}
+        fromName={selectedTicket?.assignedTo || "-"}
+        toName={transferTarget?.agentName || "-"}
+        ticketCode={selectedTicket?.ticketCode}
+      />
 
       {/* Reason Dialog for Status Updates that require reason */}
 
