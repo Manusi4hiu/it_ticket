@@ -26,11 +26,12 @@ import {
     Clock,
     MonitorCog,
     Palette,
+    Layers,
 } from "lucide-react";
 import styles from "./style.module.css";
 
 import { createTicket } from "~/services/ticket.service";
-import { settingsApi, type Category, type Priority, type Department, type Team } from "~/services/settings.service";
+import { settingsApi, type Category, type Output, type Priority, type Department, type Team } from "~/services/settings.service";
 import { runWithUserSession } from "~/services/session.service";
 import { compressImage } from "~/utils/image-compression";
 
@@ -49,8 +50,9 @@ export async function loader({ request }: Route.LoaderArgs) {
     //   - tanpa login  -> kembali ke landing page "/"
     //   - sudah login -> kembali ke dashboard "/dashboard"
     return runWithUserSession(request, async (session) => {
-    const [categoriesRes, prioritiesRes, departmentsRes, teamsRes] = await Promise.all([
+    const [categoriesRes, outputsRes, prioritiesRes, departmentsRes, teamsRes] = await Promise.all([
         settingsApi.getCategories(),
+        settingsApi.getOutputs(),
         settingsApi.getPriorities(),
         settingsApi.getDepartments(),
         settingsApi.getTeams()
@@ -81,6 +83,7 @@ export async function loader({ request }: Route.LoaderArgs) {
         homePath: session ? "/dashboard" : "/",
         teamCode,
         categories: ((categoriesRes.data?.data || []) as Category[]).filter(c => c.isActive && (!c.teamId || String(c.teamId) === String(team.id))),
+        outputs: ((outputsRes.data?.data || []) as Output[]).filter(o => o.isActive && (!o.teamId || String(o.teamId) === String(team.id))),
         priorities: (prioritiesRes.data?.data || []) as Priority[],
         departments: (departmentsRes.data?.data || []) as Department[],
     };
@@ -96,6 +99,7 @@ export async function action({ request }: Route.ActionArgs) {
     const department = (formData.get("department") as string || "").trim();
     const priority = (formData.get("priority") as string || 'medium').trim();
     const category = (formData.get("category") as string || "Uncategorized").trim();
+    const output = (formData.get("output") as string || "").trim();
     const teamCode = destinationCode(request);
     const deadlineRaw = (formData.get("deadline") as string || "").trim();
     const subject = (formData.get("subject") as string || "").trim();
@@ -162,6 +166,7 @@ export async function action({ request }: Route.ActionArgs) {
             description: description,
             priority: priority,
             category: category,
+            output: output || null,
             submitterName: name,
             submitterEmail: email || "",
             submitterPhone: phone || undefined,
@@ -207,7 +212,7 @@ function generateIdempotencyKey(): string {
 }
 
 export default function SubmitTicket({ actionData, loaderData }: Route.ComponentProps) {
-    const { priorities, departments, homePath, categories, teamCode } = loaderData;
+    const { priorities, departments, homePath, categories, outputs, teamCode } = loaderData;
     const activePriorities = priorities.filter((p) => p.isActive);
     const defaultPriority =
         activePriorities.find((p) => p.name.toLowerCase() === "medium")?.name.toLowerCase() ||
@@ -494,6 +499,27 @@ export default function SubmitTicket({ actionData, loaderData }: Route.Component
                                                 </SelectContent>
                                             </Select>
                                         </div>
+
+                                        {outputs.length > 0 && (
+                                            <div className={styles.formGroup}>
+                                                <Label htmlFor="output" className={styles.label}>
+                                                    <Layers size={14} />
+                                                    Output *
+                                                </Label>
+                                                <Select key={teamCode} name="output" required>
+                                                    <SelectTrigger className={styles.select}>
+                                                        <SelectValue placeholder="Select Output" />
+                                                    </SelectTrigger>
+                                                    <SelectContent>
+                                                        {outputs.map((o) => (
+                                                            <SelectItem key={o.id} value={o.name}>
+                                                                {o.name}
+                                                            </SelectItem>
+                                                        ))}
+                                                    </SelectContent>
+                                                </Select>
+                                            </div>
+                                        )}
 
                                         <div className={styles.formGroup}>
                                             <Label htmlFor="priority" className={styles.label}>

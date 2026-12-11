@@ -17,6 +17,7 @@ class TicketSchema(Schema):
     status = fields.Str()
     priority = fields.Str()
     category = fields.Str()
+    output = fields.Str()
     submitterName = fields.Str(attribute='submitter_name')
     submitterEmail = fields.Str(attribute='submitter_email')
     submitterPhone = fields.Str(attribute='submitter_phone')

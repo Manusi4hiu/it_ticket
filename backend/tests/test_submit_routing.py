@@ -100,8 +100,11 @@ def check():
             assert assigned.sla_deadline == expected.replace(tzinfo=None)
         print('PASS: COC deadline, IT SLA (unassigned/assigned), department numbering, public tracking by code, numeric enumeration blocked')
         if '--serve' in sys.argv:
-            from app.models.master_data import Priority
+            from app.models.master_data import Priority, Output
             db.session.add(Priority(name='Medium', level=3, sla_hours=24, response_time_minutes=60, is_active=True))
+            # Output khusus team IT: dropdown Output wajib muncul di form IT,
+            # sedangkan form Corcom (tanpa output aktif) tidak menampilkannya.
+            db.session.add(Output(name='Bug Fix', team_id=2, is_active=True))
             db.session.commit()
             app.run(host='127.0.0.1', port=int(sys.argv[-1]), use_reloader=False)
 

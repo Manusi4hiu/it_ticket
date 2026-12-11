@@ -120,6 +120,47 @@ def delete_category(id):
         return jsonify({'success': False, 'error': 'Category not found'}), 404
     return jsonify({'success': True})
 
+# --- OUTPUTS ---
+
+@settings_bp.route('/outputs', methods=['GET'])
+def get_outputs():
+    outputs = MasterDataService.get_outputs()
+    return jsonify({'success': True, 'data': [o.to_dict() for o in outputs]})
+
+@settings_bp.route('/outputs', methods=['POST'])
+@admin_required
+def create_output():
+    data = request.get_json()
+    if not data:
+         return jsonify({'success': False, 'error': 'No data provided'}), 400
+
+    output, error = MasterDataService.create_output(data)
+    if error:
+        return jsonify({'success': False, 'error': error}), 400
+
+    return jsonify({'success': True, 'data': output.to_dict()})
+
+@settings_bp.route('/outputs/<id>', methods=['PUT'])
+@admin_required
+def update_output(id):
+    data = request.get_json()
+    if not data:
+         return jsonify({'success': False, 'error': 'No data provided'}), 400
+
+    output, error = MasterDataService.update_output(id, data)
+    if error:
+        return jsonify({'success': False, 'error': error}), 400 if error != 'Output not found' else 404
+
+    return jsonify({'success': True, 'data': output.to_dict()})
+
+@settings_bp.route('/outputs/<id>', methods=['DELETE'])
+@admin_required
+def delete_output(id):
+    success = MasterDataService.delete_output(id)
+    if not success:
+        return jsonify({'success': False, 'error': 'Output not found'}), 404
+    return jsonify({'success': True})
+
 # --- PRIORITIES ---
 
 @settings_bp.route('/priorities', methods=['GET'])

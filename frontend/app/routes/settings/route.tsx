@@ -8,7 +8,8 @@ import {
     Building2,
     ClipboardList,
     Coffee,
-    ScrollText
+    ScrollText,
+    Layers
 } from "lucide-react";
 import type { Route } from "./+types/route";
 import { requireRole } from "~/services/session.service";
@@ -50,6 +51,14 @@ export default function SettingsLayout() {
                     >
                         <Tag size={16} className={styles.navIcon} />
                         <span>Categories</span>
+                    </NavLink>
+
+                    <NavLink
+                        to="/settings/outputs"
+                        className={({ isActive }) => `${styles.navItem} ${isActive ? styles.navItemActive : ''}`}
+                    >
+                        <Layers size={16} className={styles.navIcon} />
+                        <span>Outputs</span>
                     </NavLink>
 
                     <NavLink

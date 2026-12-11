@@ -13,6 +13,17 @@ export interface Category {
 
 
 
+export interface Output {
+  id: string;
+  name: string;
+  description?: string;
+  isActive: boolean;
+  teamId?: number | null;
+  teamCode?: string | null;
+}
+
+
+
 export interface Priority {
   id: string;
   name: string;
@@ -136,6 +147,26 @@ export const settingsApi = {
   },
   deleteCategory: async (id: string) => {
     return apiRequest(`/settings/categories/${id}`, { method: "DELETE" });
+  },
+
+  // Outputs
+  getOutputs: async () => {
+    return apiRequest<{ success: boolean; data: Output[] }>("/settings/outputs");
+  },
+  createOutput: async (data: Partial<Output>) => {
+    return apiRequest<{ success: boolean; data: Output }>("/settings/outputs", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+  updateOutput: async (id: string, data: Partial<Output>) => {
+    return apiRequest<{ success: boolean; data: Output }>(`/settings/outputs/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  },
+  deleteOutput: async (id: string) => {
+    return apiRequest(`/settings/outputs/${id}`, { method: "DELETE" });
   },
 
   // Priorities

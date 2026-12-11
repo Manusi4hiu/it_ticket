@@ -38,6 +38,7 @@ export interface Ticket {
     status: TicketStatus;
     priority: TicketPriority;
     category: TicketCategory;
+    output?: string;
     teamId?: number;
     teamCode?: string;
     teamName?: string;
@@ -109,6 +110,7 @@ export interface CreateTicketPayload {
     title: string;
     description: string;
     category: string;
+    output?: string | null;
     priority?: string;
     submitterName: string;
     submitterEmail: string;

@@ -39,6 +39,7 @@ jobs:
         run: |
           python tests/test_submit_routing.py
           python tests/test_new_ticket_push.py
+          python tests/test_outputs.py
       # test_integration_migrations.py sengaja tidak dijalankan di CI:
       # butuh PostgreSQL initdb lokal — dijalankan manual bila perlu.
 

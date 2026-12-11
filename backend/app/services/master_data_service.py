@@ -1,7 +1,7 @@
 import re
 from datetime import datetime, timedelta, date
 from app import db
-from app.models.master_data import Category, Priority, SLAPolicy, Department, Status, BreakSetting, Holiday
+from app.models.master_data import Category, Output, Priority, SLAPolicy, Department, Status, BreakSetting, Holiday
 from app.models.ticket import Ticket
 
 
@@ -162,6 +162,102 @@ class MasterDataService:
             return False
 
         db.session.delete(category)
+
+        db.session.commit()
+        return True
+
+
+
+    # --- Outputs ---
+
+    @staticmethod
+
+    def get_outputs():
+
+        return Output.query.all()
+
+
+
+    @staticmethod
+
+    def create_output(data):
+
+        if not data.get('name'):
+
+            return None, 'Name is required'
+
+
+
+        if Output.query.filter_by(name=data['name']).first():
+
+            return None, 'Output already exists'
+
+
+
+        output = Output(
+
+            name=data['name'],
+
+            description=data.get('description'),
+            is_active=data.get('isActive', True),
+            team_id=data.get('teamId') or None
+        )
+
+        db.session.add(output)
+
+        db.session.commit()
+
+        return output, None
+
+
+
+    @staticmethod
+
+    def update_output(id, data):
+
+        output = Output.query.get(id)
+
+        if not output:
+
+            return None, 'Output not found'
+
+
+
+        if 'name' in data:
+
+            existing = Output.query.filter_by(name=data['name']).first()
+
+            if existing and existing.id != output.id:
+
+                return None, 'Output name already exists'
+
+            output.name = data['name']
+
+
+
+        if 'description' in data: output.description = data['description']
+
+        if 'isActive' in data: output.is_active = data['isActive']
+        if 'teamId' in data: output.team_id = data.get('teamId') or None
+
+
+        db.session.commit()
+
+        return output, None
+
+
+
+    @staticmethod
+
+    def delete_output(id):
+
+        output = Output.query.get(id)
+
+        if not output:
+
+            return False
+
+        db.session.delete(output)
 
         db.session.commit()
         return True

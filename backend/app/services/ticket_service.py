@@ -1,7 +1,7 @@
 from app import db
 from app.models.ticket import Ticket, TicketNote
 from app.models.user import User
-from app.models.master_data import Department, Status, Priority, Category, SLAPolicy, BreakSetting, Holiday
+from app.models.master_data import Department, Status, Priority, Category, Output, SLAPolicy, BreakSetting, Holiday
 from app.models.team import Team
 from app.utils.logging import log_activity
 from app.utils.security import sanitize_html, NOTE_ALLOWED_TAGS
@@ -636,6 +636,15 @@ class TicketService:
             raise ValueError("Category tidak tersedia untuk team ini")
         category = category_obj.name
 
+        # 6c. Output (opsional) — bila dikirim, wajib cocok master Output AKTIF
+        # milik team tiket ATAU global (NULL), sama seperti pola category.
+        output = str(data.get('output') or '').strip() or None
+        if output:
+            output_obj = Output.query.filter(db.func.lower(Output.name) == output.lower()).first()
+            if not output_obj or not output_obj.is_active or output_obj.team_id not in (None, team.id):
+                raise ValueError("Output tidak tersedia untuk team ini")
+            output = output_obj.name
+
         # 7. Mass Assignment Protection for unauthenticated creations
         if not is_authenticated:
             assigned_to_id = None
@@ -741,6 +750,7 @@ class TicketService:
                 status=status_name,
                 priority=priority,
                 category=category,
+                output=output,
                 submitter_name=sanitize_html(submitter_name_clean),
                 submitter_email=sanitize_html(email_clean),
                 submitter_phone=sanitize_html(phone_clean),
