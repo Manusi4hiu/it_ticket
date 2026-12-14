@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useRevalidator, useSearchParams } from "react-router";
 import {
   BarChart,
   Bar,
@@ -242,6 +242,7 @@ export default function Analytics({ loaderData }: Route.ComponentProps) {
   const { stats, statsAll, agentsPerformance, categories, priorities, statuses, departments, range, start, end, teams, selectedTeamId, isAdmin } = loaderData;
   const [activeTab, setActiveTab] = useState<"overview" | "distribution" | "staff">("overview");
   const [params, setParams] = useSearchParams();
+  const revalidator = useRevalidator();
 
   useEffect(() => {
     const saved = getActiveTeamIdClient();
@@ -255,9 +256,19 @@ export default function Analytics({ loaderData }: Route.ComponentProps) {
 
   if (!stats) {
     return (
-      <div className="p-12 text-center text-slate-400" role="status" aria-live="polite">
-        <span className="sr-only">Memuat data analytics</span>
-        Loading analytics...
+      <div className="p-12 text-center text-slate-300 flex flex-col items-center gap-3" role="alert">
+        <p className="font-semibold text-base text-rose-300">Gagal memuat data analytics</p>
+        <p className="text-sm text-slate-400">
+          Server gagal mengembalikan statistik tiket. Pastikan backend berjalan dan migrasi database sudah terbaru.
+        </p>
+        <button
+          type="button"
+          onClick={() => revalidator.revalidate()}
+          disabled={revalidator.state === "loading"}
+          className="px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-60 cursor-pointer"
+        >
+          {revalidator.state === "loading" ? "Memuat..." : "Muat Ulang"}
+        </button>
       </div>
     );
   }

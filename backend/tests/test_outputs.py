@@ -62,7 +62,9 @@ def check():
         assert by_name['Legacy']['isActive'] is False
         assert client.post('/api/settings/outputs', json={'name': 'X'}).status_code == 401
         assert client.post('/api/settings/outputs', json={'name': ''}, headers=auth).status_code == 400
+        assert client.post('/api/settings/outputs', json={'name': '   '}, headers=auth).status_code == 400
         assert client.post('/api/settings/outputs', json={'name': 'Infra Fix'}, headers=auth).status_code == 400
+        assert client.post('/api/settings/outputs', json={'name': ' infra fix '}, headers=auth).status_code == 400
         res = client.post('/api/settings/outputs', json={'name': 'New Out', 'description': 'd', 'teamId': 2}, headers=auth)
         assert res.status_code == 200 and res.json['data']['name'] == 'New Out', res.json
         new_id = res.json['data']['id']
@@ -71,6 +73,7 @@ def check():
         assert res.json['data']['isActive'] is False and res.json['data']['teamId'] is None
         assert client.put('/api/settings/outputs/999', json={'name': 'Z'}, headers=auth).status_code == 404
         assert client.put(f'/api/settings/outputs/{new_id}', json={'name': 'Infra Fix'}, headers=auth).status_code == 400
+        assert client.put(f'/api/settings/outputs/{new_id}', json={'name': 'INFRA FIX'}, headers=auth).status_code == 400
         assert client.delete('/api/settings/outputs/999', headers=auth).status_code == 404
         assert client.delete(f'/api/settings/outputs/{new_id}', headers=auth).status_code == 200
         print('PASS: CRUD /settings/outputs (auth admin, unik nama, team/global)')

@@ -41,22 +41,22 @@ export async function action({ request }: Route.ActionArgs) {
     const intent = formData.get("intent");
 
     if (intent === "create") {
-        const name = formData.get("name") as string;
-        const description = formData.get("description") as string;
+        const name = (formData.get("name") as string || "").trim();
+        const description = (formData.get("description") as string || "").trim();
         const isActive = formData.get("isActive") === "true";
         const teamId = (formData.get("teamId") as string || "").trim();
 
         if (!name) return Response.json({ error: "Output name is required" }, { status: 400 });
 
         const response = await settingsApi.createOutput({ name, description, isActive, teamId: teamId ? Number(teamId) : null });
-        if (!response.success) return { error: response.error };
-        return { success: true };
+        if (!response.success) return Response.json({ error: response.error }, { status: 400 });
+        return Response.json({ success: true }, { status: 200 });
     }
 
     if (intent === "update") {
         const id = formData.get("id") as string;
-        const name = formData.get("name") as string;
-        const description = formData.get("description") as string;
+        const name = (formData.get("name") as string || "").trim();
+        const description = (formData.get("description") as string || "").trim();
         const isActive = formData.get("isActive") === "true";
         const teamId = (formData.get("teamId") as string || "").trim();
 
@@ -133,6 +133,7 @@ export default function OutputsSettings() {
                                             <thead>
                                                 <tr>
                                                     <th>Name</th>
+                                                    <th>Team</th>
                                                     <th>Description</th>
                                                     <th>Status</th>
                                                     <th>Actions</th>
@@ -147,6 +148,7 @@ export default function OutputsSettings() {
                                                                 {output.name}
                                                             </div>
                                                         </td>
+                                                        <td>{teamName(output.teamId)}</td>
                                                         <td>{output.description || '-'}</td>
                                                         <td>
                                                             <span className={output.isActive !== false ? styles.statusActive : styles.statusInactive}>
@@ -200,9 +202,14 @@ export default function OutputsSettings() {
                                                 </div>
                                                 <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
                                                     <span className={styles.settingCardTitle}>{output.name}</span>
-                                                    <span className={output.isActive !== false ? styles.statusActive : styles.statusInactive} style={{ fontSize: "0.72rem" }}>
-                                                        ● {output.isActive !== false ? 'Active' : 'Inactive'}
-                                                    </span>
+                                                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                                        <span className={output.isActive !== false ? styles.statusActive : styles.statusInactive} style={{ fontSize: "0.72rem" }}>
+                                                            ● {output.isActive !== false ? 'Active' : 'Inactive'}
+                                                        </span>
+                                                        <span style={{ fontSize: "0.72rem", color: "#93c5fd" }}>
+                                                            • {teamName(output.teamId)}
+                                                        </span>
+                                                    </div>
                                                 </div>
                                             </div>
                                             <div className={styles.settingCardActions}>
