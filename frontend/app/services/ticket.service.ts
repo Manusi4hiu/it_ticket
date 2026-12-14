@@ -27,6 +27,7 @@ function mapApiTicket(apiTicket: Record<string, unknown>): Ticket {
         status: apiTicket.status as string,
         priority: apiTicket.priority as string,
         category: apiTicket.category as string,
+        output: apiTicket.output as string | undefined,
         teamId: apiTicket.teamId as number | undefined,
         teamCode: apiTicket.teamCode as string | undefined,
         teamName: apiTicket.teamName as string | undefined,
@@ -120,6 +121,7 @@ export async function createTicket(ticket: {
     title: string;
     description: string;
     category: string;
+    output?: string | null;
     priority?: string;
     submitterName: string;
     submitterEmail: string;

@@ -29,6 +29,7 @@ import {
   ArrowRightLeft,
   Repeat,
   Image as ImageIcon,
+  Layers,
 } from "lucide-react";
 import { Badge } from "~/components/ui/badge/badge";
 import { formatDate } from "~/utils/date";
@@ -175,6 +176,13 @@ export function TicketInfoCard({
             label="Category"
             value={<Badge variant="outline" className={styles.categoryBadge}>{ticket.category}</Badge>}
           />
+          {ticket.output && (
+            <InfoItem
+              icon={<Layers />}
+              label="Output"
+              value={<Badge variant="outline" className={styles.categoryBadge}>{ticket.output}</Badge>}
+            />
+          )}
           <InfoItem
             icon={<Clock />}
             label="Last Updated"

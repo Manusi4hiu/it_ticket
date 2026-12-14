@@ -23,6 +23,28 @@ class Category(db.Model):
             'teamCode': self.team.code if self.team else None,
         }
 
+class Output(db.Model):
+    """Output master data"""
+    __tablename__ = 'outputs'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    name = db.Column(db.String(50), unique=True, nullable=False)
+    description = db.Column(db.String(255), nullable=True)
+    is_active = db.Column(db.Boolean, default=True, server_default=db.true(), nullable=False)
+    # Scoping team: NULL = global (tampil di semua team), selain itu hanya team tsb.
+    team_id = db.Column(db.Integer, db.ForeignKey('teams.id'), nullable=True, index=True)
+    team = db.relationship('Team')
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'description': self.description,
+            'isActive': self.is_active if self.is_active is not None else True,
+            'teamId': self.team_id,
+            'teamCode': self.team.code if self.team else None,
+        }
+
 class Priority(db.Model):
     """Priority master data"""
     __tablename__ = 'priorities'

@@ -7,6 +7,13 @@ class CategorySchema(Schema):
     isActive = fields.Bool(attribute='is_active')
     createdAt = fields.DateTime(attribute='created_at', format='iso')
 
+class OutputSchema(Schema):
+    id = fields.Int(dump_only=True)
+    name = fields.Str(required=True)
+    description = fields.Str()
+    isActive = fields.Bool(attribute='is_active')
+    createdAt = fields.DateTime(attribute='created_at', format='iso')
+
 class PrioritySchema(Schema):
     id = fields.Int(dump_only=True)
     name = fields.Str(required=True)

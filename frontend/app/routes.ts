@@ -18,6 +18,7 @@ export default [
     route("settings", "routes/settings/route.tsx", [
       route("role-management", "routes/settings/role-management/route.tsx"),
       route("categories", "routes/settings/categories/route.tsx"),
+      route("outputs", "routes/settings/outputs/route.tsx"),
       route("priorities", "routes/settings/priorities/route.tsx"),
       route("departments", "routes/settings/departments/route.tsx"),
       route("statuses", "routes/settings/statuses/route.tsx"),

@@ -78,6 +78,19 @@ try {
       assert.equal(await page.locator('#deadline').getAttribute('required'), '');
       await page.locator('#deadline').fill('2099-12-01T12:30');
     }
+    // Dropdown Output kondisional: team dengan output aktif (IT) -> wajib;
+    // team tanpa output aktif (COC) -> field tidak dirender sama sekali.
+    const outputSelect = page.locator('select[name="output"]');
+    if (code === 'IT') {
+      assert.equal(await outputSelect.count(), 1);
+      assert.equal(await outputSelect.getAttribute('required'), '');
+      assert.equal(await page.locator('form').evaluate(f => f.checkValidity()), false);
+      await page.getByRole('combobox').nth(2).click();
+      await page.getByRole('option', { name: 'Bug Fix', exact: true }).click();
+      assert.equal(await page.locator('form').evaluate(f => f.checkValidity()), true);
+    } else {
+      assert.equal(await outputSelect.count(), 0);
+    }
     await page.locator('form').evaluate((form, spoof) => {
       for (const [name, value] of Object.entries(spoof)) {
         const input = document.createElement('input');
@@ -89,6 +102,7 @@ try {
     const ticketCode = await page.locator('[class*="ticketId"]').textContent();
     const saved = await (await fetch(`${api}/tickets/${ticketCode}`)).json();
     assert.equal(saved.ticket.teamCode, code);
+    assert.equal(saved.ticket.output, code === 'IT' ? 'Bug Fix' : null);
     assert.equal(saved.ticket.submitterDepartment, null); // Mobile privacy guard: public tracking redacts requester details.
     assert.match(ticketCode, /^FIN-\d+$/);
     assert.equal(saved.ticket.slaDeadline, code === 'COC' ? '2099-12-01T05:30:00Z' : null);

@@ -32,6 +32,7 @@ class Ticket(db.Model):
     status = db.Column(db.String(50), nullable=False, default='New', index=True)
     priority = db.Column(db.String(20), nullable=False, default='medium', index=True)  # free string, divalidasi ke master priorities aktif
     category = db.Column(db.String(50), nullable=False, index=True)  # Hardware, Software, Network, Other
+    output = db.Column(db.String(50), nullable=True)  # Nama Output dari master outputs (diisi requester via form submit)
     image_url = db.Column(db.Text, nullable=True)
     idempotency_key = db.Column(db.String(36), unique=True, nullable=True)
 
@@ -88,6 +89,7 @@ class Ticket(db.Model):
             'status': self.status,
             'priority': self.priority,
             'category': self.category,
+            'output': self.output,
             'teamId': self.team_id,
             'teamCode': self.team.code if self.team else None,
             'teamName': self.team.name if self.team else None,
