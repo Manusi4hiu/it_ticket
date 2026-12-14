@@ -69,28 +69,35 @@ function mapApiTicket(apiTicket: Record<string, unknown>): Ticket {
 // Queries
 // ─────────────────────────────────────────────
 
-export async function getTickets(filters?: {
-    status?: string;
-    priority?: string;
-    category?: string;
-    assignedTo?: string;
-    search?: string;
-    is_resolved?: boolean;
-    is_pending?: boolean;
-    startDate?: string;
-    endDate?: string;
-    start_date?: string;
-    end_date?: string;
-    date?: string;
-    page?: number;
-    per_page?: number;
-    teamId?: number | string;
-}): Promise<{ tickets: Ticket[]; total: number }> {
-    const response = await ticketsApi.getAll(filters);
+export async function getTickets(
+    filters?: {
+        status?: string;
+        priority?: string;
+        category?: string;
+        assignedTo?: string;
+        search?: string;
+        is_resolved?: boolean;
+        is_pending?: boolean;
+        startDate?: string;
+        endDate?: string;
+        start_date?: string;
+        end_date?: string;
+        date?: string;
+        page?: number;
+        per_page?: number;
+        teamId?: number | string;
+    },
+    options?: { signal?: AbortSignal }
+): Promise<{ tickets: Ticket[]; total: number; aborted?: boolean; error?: string }> {
+    const response = await ticketsApi.getAll(filters, options);
+
+    if (response.aborted || options?.signal?.aborted) {
+        return { tickets: [], total: 0, aborted: true };
+    }
 
     if (!response.success || !response.data) {
         console.error('Failed to fetch tickets:', response.error);
-        return { tickets: [], total: 0 };
+        return { tickets: [], total: 0, error: response.error };
     }
 
     return {

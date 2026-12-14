@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
+  X,
   MessageSquare,
   AlertTriangle,
   Calendar,
@@ -476,10 +477,21 @@ export default function TicketCalendar() {
 
       const matchesSearch =
         searchQuery.trim() === "" ||
-        t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (t.ticketCode && t.ticketCode.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        t.submitterName.toLowerCase().includes(searchQuery.toLowerCase());
+        searchQuery
+          .toLowerCase()
+          .split(/\s+/)
+          .map((tok) => tok.replace(/^#+/, ""))
+          .filter(Boolean)
+          .every(
+            (q) =>
+              (t.title || "").toLowerCase().includes(q) ||
+              (t.description || "").toLowerCase().includes(q) ||
+              (t.ticketCode ? t.ticketCode.toLowerCase().includes(q) : false) ||
+              (t.submitterName || "").toLowerCase().includes(q) ||
+              (t.category || "").toLowerCase().includes(q) ||
+              (t.assignedTo || "").toLowerCase().includes(q) ||
+              (t.submitterDepartment || "").toLowerCase().includes(q)
+          );
 
       // Category filter
 
@@ -1322,8 +1334,26 @@ export default function TicketCalendar() {
                 placeholder="Search tickets..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  }
+                }}
                 className={styles.searchInput}
               />
+
+              {searchQuery && (
+                <button
+                  type="button"
+                  className={styles.searchClearBtn}
+                  onClick={() => setSearchQuery("")}
+                  title="Clear search"
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
 
             {/* 3 Dropdown Filters (Category, Priority, Status) */}

@@ -1,9 +1,17 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useSearchParams, useNavigate, useRevalidator } from "react-router";
+import {
+  useSearchParams,
+  useNavigate,
+  useRevalidator,
+  useNavigationType,
+  useLocation,
+  type ShouldRevalidateFunctionArgs,
+} from "react-router";
 import type { Route } from "./+types/route";
 import {
   Search,
   X,
+  Loader2,
   ChevronDown,
   Inbox,
   AlertCircle,
@@ -80,15 +88,17 @@ export async function loader({ request }: Route.LoaderArgs) {
     .filter((s: any) => (s.filterGroup || inferFilterGroup(s.name, s.isDefault)) === "new")
     .map((s: any) => s.name);
   const statusParam = url.searchParams.get("status");
+  const defaultNewStatus = newDefaultNames.join(",") || undefined;
+  const parsedPage = parseInt(url.searchParams.get("page") || "1", 10);
   const filters = {
-    status: !statusParam ? (newDefaultNames.join(",") || undefined) : (statusParam === "all" ? undefined : statusParam),
+    status: !statusParam ? defaultNewStatus : (statusParam === "all" ? undefined : statusParam),
     priority: url.searchParams.get("priority") || undefined,
     category: url.searchParams.get("category") || undefined,
     assignedTo: url.searchParams.get("assignedTo") || undefined,
-    search: url.searchParams.get("search") || undefined,
+    search: url.searchParams.get("search")?.trim() || undefined,
     startDate: url.searchParams.get("startDate") || undefined,
     endDate: url.searchParams.get("endDate") || undefined,
-    page: parseInt(url.searchParams.get("page") || "1"),
+    page: Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1,
     per_page: 15,
     teamId: selectedTeamId || undefined,
   };
@@ -103,6 +113,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     session,
     tickets: ticketResponse.tickets,
     totalTickets: ticketResponse.total,
+    defaultNewStatus,
     agents,
     // Closed tetap di-hide dari halaman utama by design; status lain semua masuk
     statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
@@ -118,11 +129,30 @@ export async function loader({ request }: Route.LoaderArgs) {
   });
 }
 
+export function shouldRevalidate({
+  currentUrl,
+  nextUrl,
+  formMethod,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  if (formMethod) return defaultShouldRevalidate;
+  if (currentUrl.pathname !== nextUrl.pathname) return defaultShouldRevalidate;
+  // Explicit revalidate() (e.g. after Take/Delete) keeps identical href
+  if (currentUrl.href === nextUrl.href) return defaultShouldRevalidate;
+  // Team switch must reload agents, categories, stats, and team-scoped tickets
+  if (currentUrl.searchParams.get("teamId") !== nextUrl.searchParams.get("teamId")) {
+    return defaultShouldRevalidate;
+  }
+  // Same-team search/filter/pagination updates are fetched directly via AbortController
+  return false;
+}
+
 export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const { 
     session,
     tickets: initialTickets, 
-    totalTickets, 
+    totalTickets: initialTotalTickets, 
+    defaultNewStatus,
     agents, 
     statuses, 
     categories, 
@@ -135,12 +165,44 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   } = loaderData;
   
   const [tickets, setTickets] = useState(initialTickets);
-  
-  useEffect(() => {
-    setTickets(initialTickets);
-  }, [initialTickets]);
+  const [totalTickets, setTotalTickets] = useState(initialTotalTickets);
+  const [isFetchingTickets, setIsFetchingTickets] = useState(false);
 
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+
+  const urlSearch = (searchParams.get("search") || "").trim();
+  const [searchValue, setSearchValue] = useState(searchParams.get("search") || initialFilters.search || "");
+  const searchValueRef = useRef(searchValue);
+  searchValueRef.current = searchValue;
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipNextUrlSyncRef = useRef(false);
+  const autoSwitchedStatusRef = useRef(false);
+
+  const applyPendingSearchToParams = (params: URLSearchParams, autoSwitchStatus = true) => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = searchValueRef.current.trim();
+    if (pending) {
+      params.set("search", pending);
+      if (autoSwitchStatus && !params.get("status")) {
+        params.set("status", "all");
+        autoSwitchedStatusRef.current = true;
+      }
+    } else {
+      params.delete("search");
+      if (autoSwitchedStatusRef.current && params.get("status") === "all") {
+        params.delete("status");
+        autoSwitchedStatusRef.current = false;
+      }
+    }
+  };
+
   const urlTeam = searchParams.get("teamId");
   const [activeTeamId, setActiveTeamIdState] = useState<string>(() => {
     return urlTeam || selectedTeamId || getActiveTeamIdClient() || "";
@@ -161,9 +223,92 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       setActiveTeamIdState(saved);
       const next = new URLSearchParams(searchParams);
       next.set("teamId", saved);
+      skipNextUrlSyncRef.current = true;
       setSearchParams(next, { replace: true });
     }
   }, []);
+
+  const currentPage = useMemo(() => {
+    const raw = parseInt(searchParams.get("page") || "1", 10);
+    return Number.isFinite(raw) && raw >= 1 ? raw : 1;
+  }, [searchParams]);
+
+  const effectiveFilters = useMemo(() => {
+    const statusParam = searchParams.get("status");
+    return {
+      status: !statusParam ? defaultNewStatus : (statusParam === "all" ? undefined : statusParam),
+      priority: searchParams.get("priority") || undefined,
+      category: searchParams.get("category") || undefined,
+      assignedTo: searchParams.get("assignedTo") || undefined,
+      search: urlSearch || undefined,
+      startDate: searchParams.get("startDate") || undefined,
+      endDate: searchParams.get("endDate") || undefined,
+      page: currentPage,
+      per_page: initialFilters.per_page || 15,
+      teamId: selectedTeamId || undefined,
+    };
+  }, [searchParams, defaultNewStatus, urlSearch, currentPage, initialFilters.per_page, selectedTeamId]);
+
+  const effectiveFiltersKey = useMemo(() => JSON.stringify(effectiveFilters), [effectiveFilters]);
+  const loaderFiltersKey = useMemo(() => JSON.stringify(initialFilters), [initialFilters]);
+  const lastLoadedKeyRef = useRef<string>(loaderFiltersKey);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
+
+  // Sync state whenever loader runs (initial load, team switch, Take/Delete revalidate)
+  useEffect(() => {
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
+    fetchSeqRef.current += 1;
+    lastLoadedKeyRef.current = loaderFiltersKey;
+    setTickets(initialTickets);
+    setTotalTickets(initialTotalTickets);
+    setIsFetchingTickets(false);
+  }, [loaderData]);
+
+  // Direct single-request fetch with AbortController for same-team search/filter/page changes
+  useEffect(() => {
+    if (effectiveFiltersKey === lastLoadedKeyRef.current) {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+        activeAbortRef.current = null;
+      }
+      setIsFetchingTickets(false);
+      return;
+    }
+
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+
+    setIsFetchingTickets(true);
+
+    getTickets(effectiveFilters, { signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted || seq !== fetchSeqRef.current || res.aborted) {
+          return;
+        }
+        if (!res.error) {
+          lastLoadedKeyRef.current = effectiveFiltersKey;
+          setTickets(res.tickets);
+          setTotalTickets(res.total);
+        }
+        setIsFetchingTickets(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted || seq !== fetchSeqRef.current) return;
+        setIsFetchingTickets(false);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [effectiveFiltersKey]);
 
   const handleTeamChange = (newTeamId: string) => {
     setActiveTeamIdState(newTeamId);
@@ -171,16 +316,17 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("app-team-changed", { detail: { teamId: newTeamId } }));
     }
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(searchParamsRef.current);
+    applyPendingSearchToParams(next);
     next.set("teamId", newTeamId);
     next.delete("category");
     next.delete("assignedTo");
     next.delete("page");
+    skipNextUrlSyncRef.current = true;
     setSearchParams(next);
   };
   const navigate = useNavigate();
   const { revalidate } = useRevalidator();
-  const [searchValue, setSearchValue] = useState(initialFilters.search || "");
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
   const isAdministrator = session?.userRole === 'Administrator' || session?.userRole?.toLowerCase() === 'administrator';
 
@@ -230,35 +376,137 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     return me?.isOnBreak === true || me?.presenceStatus === 'break';
   }, [session, agents]);
 
-  // Sorted tickets: workflow rank New → Triaged → Assigned → In Progress → Resolved (no closed)
+  // Sorted tickets: saat search aktif, pertahankan urutan relevansi dari server
+  // (kode tiket / judul paling cocok di paling atas). Tanpa search, urutkan berdasarkan workflow rank.
   const sortedTickets = useMemo(() => {
+    if (urlSearch) {
+      return tickets;
+    }
     return [...tickets].sort((a, b) => {
       const ra = getStatusWorkflowRank(a.status);
       const rb = getStatusWorkflowRank(b.status);
       if (ra !== rb) return ra - rb;
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [tickets]);
+  }, [tickets, urlSearch]);
 
-  // Debounce search
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (searchValue !== (searchParams.get("search") || "")) {
-        const newParams = new URLSearchParams(searchParams);
-        if (searchValue) {
-          newParams.set("search", searchValue);
-        } else {
-          newParams.delete("search");
-        }
-        newParams.set("page", "1");
-        setSearchParams(newParams);
+  const commitSearchToUrl = (rawValue: string) => {
+    const currentParams = searchParamsRef.current;
+    const currentUrlSearch = (currentParams.get("search") || "").trim();
+    const normalized = rawValue.trim();
+
+    if (normalized === currentUrlSearch) return;
+
+    const newParams = new URLSearchParams(currentParams);
+    const isStartingSearch = !currentUrlSearch && Boolean(normalized);
+
+    if (normalized) {
+      newParams.set("search", normalized);
+      // Pencarian teks menembus semua status kecuali user sudah memilih
+      // segmen tertentu secara eksplisit (param status sudah ada).
+      if (!newParams.get("status")) {
+        newParams.set("status", "all");
+        autoSwitchedStatusRef.current = true;
       }
-    }, 400);
-    return () => clearTimeout(timer);
+    } else {
+      newParams.delete("search");
+      // Kembalikan ke default view (New) bila status=all dipasang otomatis oleh search
+      if (autoSwitchedStatusRef.current && newParams.get("status") === "all") {
+        newParams.delete("status");
+        autoSwitchedStatusRef.current = false;
+      }
+    }
+    newParams.set("page", "1");
+
+    if (newParams.toString() === currentParams.toString()) return;
+
+    skipNextUrlSyncRef.current = true;
+    // Transisi awal dari kosong -> search membuat 1 entri history bersih agar tombol Back
+    // kembali ke daftar tiket tanpa filter; penyempurnaan ketikan berikutnya replace saja.
+    setSearchParams(newParams, { replace: !isStartingSearch });
+  };
+
+  const clearSearchImmediate = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    searchValueRef.current = "";
+    setSearchValue("");
+    commitSearchToUrl("");
+  };
+
+  const flushSearchImmediate = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    commitSearchToUrl(searchValueRef.current);
+  };
+
+  // Sinkronkan input secara akurat saat Browser Back/Forward (POP) atau navigasi eksternal
+  // (mis. klik menu sidebar). Update URL internal dari halaman ini tidak pernah menimpa input.
+  useEffect(() => {
+    if (navigationType === "POP") {
+      skipNextUrlSyncRef.current = false;
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      autoSwitchedStatusRef.current = false;
+      searchValueRef.current = urlSearch;
+      setSearchValue(urlSearch);
+      return;
+    }
+
+    if (skipNextUrlSyncRef.current) {
+      skipNextUrlSyncRef.current = false;
+      return;
+    }
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    autoSwitchedStatusRef.current = false;
+    if (urlSearch !== searchValueRef.current.trim()) {
+      searchValueRef.current = urlSearch;
+      setSearchValue(urlSearch);
+    }
+  }, [urlSearch, location.key, navigationType]);
+
+  // Debounce ringan: 180ms saat mengetik, 80ms saat menghapus hingga kosong
+  useEffect(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const currentUrlSearch = (searchParamsRef.current.get("search") || "").trim();
+    const trimmed = searchValue.trim();
+    if (trimmed === currentUrlSearch) {
+      return;
+    }
+    const delay = trimmed === "" ? 80 : 180;
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      commitSearchToUrl(searchValueRef.current);
+    }, delay);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
   }, [searchValue]);
 
   const handleFilterChange = (key: string, value: string, closeDropdown: boolean = true) => {
-    const newParams = new URLSearchParams(searchParams);
+    if (key === "status") {
+      autoSwitchedStatusRef.current = false;
+    }
+    const currentParams = searchParamsRef.current;
+    const newParams = new URLSearchParams(currentParams);
+    applyPendingSearchToParams(newParams, key !== "status");
+
     if (value === "all" || !value) {
       // status=all ditulis eksplisit (beda dari param absen = default view New)
       if (key === "status" && value === "all") {
@@ -273,8 +521,11 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     if (key !== "page") {
       newParams.set("page", "1");
     }
-    
-    setSearchParams(newParams);
+
+    if (newParams.toString() !== currentParams.toString()) {
+      skipNextUrlSyncRef.current = true;
+      setSearchParams(newParams);
+    }
     if (closeDropdown) {
       setActiveHeaderDropdown(null);
     }
@@ -291,7 +542,9 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   }, [currentStartDate, currentEndDate]);
 
   const handleDateRangeChange = (start?: string, end?: string) => {
-    const newParams = new URLSearchParams(searchParams);
+    const currentParams = searchParamsRef.current;
+    const newParams = new URLSearchParams(currentParams);
+    applyPendingSearchToParams(newParams);
     if (start) {
       newParams.set("startDate", start);
     } else {
@@ -303,7 +556,10 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       newParams.delete("endDate");
     }
     newParams.set("page", "1");
-    setSearchParams(newParams);
+    if (newParams.toString() !== currentParams.toString()) {
+      skipNextUrlSyncRef.current = true;
+      setSearchParams(newParams);
+    }
     setActiveHeaderDropdown(null);
   };
 
@@ -342,11 +598,26 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const isThisMonthActive = currentStartDate === thisMonthStartStr && currentEndDate === todayStr;
 
   const clearFilters = () => {
-    setSearchParams(new URLSearchParams());
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    autoSwitchedStatusRef.current = false;
+    searchValueRef.current = "";
     setSearchValue("");
     setCustomStart("");
     setCustomEnd("");
     setActiveHeaderDropdown(null);
+
+    const next = new URLSearchParams();
+    const currentTeamParam = searchParamsRef.current.get("teamId") || activeTeamId;
+    if (currentTeamParam) {
+      next.set("teamId", currentTeamParam);
+    }
+    if (next.toString() !== searchParamsRef.current.toString()) {
+      skipNextUrlSyncRef.current = true;
+      setSearchParams(next);
+    }
   };
 
   const renderDateFilterPopover = (pos: "top" | "table") => (
@@ -609,6 +880,8 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       const success = await deleteTicket(ticketId.toString());
       if (success) {
         setTickets(prev => prev.filter(t => t.id !== ticketId));
+        setTotalTickets(prev => Math.max(0, prev - 1));
+        revalidate();
       } else {
         alert("Failed to delete ticket. Please check your permissions.");
       }
@@ -644,7 +917,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const currentAssignedTo = currentAssignedToList.length ? currentAssignedToList.join(",") : "";
   const currentPriority = currentPriorityList.length ? currentPriorityList.join(",") : "";
   const currentCategory = currentCategoryList.length ? currentCategoryList.join(",") : "";
-  const hasActiveFilters = Boolean((currentStatusParam && currentStatusParam !== "all") || currentAssignedTo || currentPriority || currentCategory || currentStartDate || currentEndDate || searchValue);
+  const hasActiveFilters = Boolean((currentStatusParam && currentStatusParam !== "all") || currentAssignedTo || currentPriority || currentCategory || currentStartDate || currentEndDate || urlSearch);
 
   // Filtered lists for popover search
   const filteredAgents = useMemo(() => {
@@ -804,21 +1077,36 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
               <Search className={styles.searchIcon} />
               <input 
                 type="text" 
-                placeholder="Search summary, description, ticket code, or submitter..." 
+                placeholder="Search summary, code, description, submitter, assignee, or category..." 
                 className={styles.searchInput}
                 value={searchValue}
                 onChange={(e) => setSearchValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    flushSearchImmediate();
+                  } else if (e.key === "Escape" && (searchValue || urlSearch)) {
+                    e.preventDefault();
+                    clearSearchImmediate();
+                  }
+                }}
               />
-              {searchValue && (
-                <button 
-                  type="button" 
-                  className={styles.searchClearBtn}
-                  onClick={() => setSearchValue("")}
-                  title="Clear search"
-                >
-                  <X size={16} />
-                </button>
-              )}
+              <div className={styles.searchRightControls}>
+                {isFetchingTickets && (
+                  <Loader2 size={15} className={styles.searchSpinner} aria-label="Searching tickets..." />
+                )}
+                {searchValue && (
+                  <button 
+                    type="button" 
+                    className={styles.searchClearBtn}
+                    onClick={clearSearchImmediate}
+                    title="Clear search"
+                    aria-label="Clear search"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className={styles.dateFilterContainerTop}>
@@ -1007,10 +1295,10 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                     </span>
                   </span>
                 )}
-                {searchValue && (
+                {urlSearch && (
                   <span className={styles.filterPill}>
-                    Query: "{searchValue}"
-                    <span className={styles.filterPillClose} onClick={() => setSearchValue("")}><X size={12} /></span>
+                    Query: "{urlSearch}"
+                    <span className={styles.filterPillClose} onClick={clearSearchImmediate}><X size={12} /></span>
                   </span>
                 )}
               </div>
@@ -1023,7 +1311,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       </div>
 
       {/* 4. Table with In-Header Column Filter Popovers */}
-      <div className={styles.tableContainer} ref={tableRef}>
+      <div className={`${styles.tableContainer} ${isFetchingTickets ? styles.tableLoading : ""}`} ref={tableRef}>
         <div className={styles.tableWrapper}>
           <table className={styles.table}>
             <thead>
@@ -1296,7 +1584,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
         </div>
 
         <TicketPagination
-          currentPage={initialFilters.page}
+          currentPage={currentPage}
           totalPages={totalPages}
           totalItems={totalTickets}
           pageSize={initialFilters.per_page}

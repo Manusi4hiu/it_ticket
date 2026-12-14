@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Outlet, useNavigate, Form, redirect, NavLink, useLocation } from "react-router";
+import { Outlet, useNavigate, Form, redirect, NavLink, useLocation, type ShouldRevalidateFunctionArgs } from "react-router";
 import {
   User,
   Users,
@@ -28,6 +28,21 @@ export async function loader({ request }: Route.LoaderArgs) {
   const session = await getUserSession(request);
   const activeTeamId = getActiveTeamIdFromRequest(request);
   return { session, activeTeamId };
+}
+
+export function shouldRevalidate({
+  currentUrl,
+  nextUrl,
+  formMethod,
+  defaultShouldRevalidate,
+}: ShouldRevalidateFunctionArgs) {
+  if (formMethod) return defaultShouldRevalidate;
+  if (currentUrl.pathname !== nextUrl.pathname) return defaultShouldRevalidate;
+  if (currentUrl.href === nextUrl.href) return defaultShouldRevalidate;
+  if (currentUrl.searchParams.get("teamId") !== nextUrl.searchParams.get("teamId")) {
+    return defaultShouldRevalidate;
+  }
+  return false;
 }
 
 export async function action({ request }: Route.ActionArgs) {

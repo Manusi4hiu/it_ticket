@@ -227,7 +227,7 @@
 
   padding-left: 32px !important;
 
-  padding-right: 12px !important;
+  padding-right: 30px !important;
 
   font-size: 0.8rem !important;
 
@@ -243,6 +243,27 @@
 
   transition: all 0.2s ease !important;
 
+}
+
+.searchClearBtn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  padding: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.searchClearBtn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 

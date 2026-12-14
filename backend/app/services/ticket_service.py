@@ -1,7 +1,7 @@
 from app import db
 from app.models.ticket import Ticket, TicketNote
 from app.models.user import User
-from app.models.master_data import Department, Status, Priority, Category, Output, SLAPolicy, BreakSetting, Holiday
+from app.models.master_data import Department, Status, Priority, Category, Output, BreakSetting, Holiday
 from app.models.team import Team
 from app.utils.logging import log_activity
 from app.utils.security import sanitize_html, NOTE_ALLOWED_TAGS
@@ -292,25 +292,14 @@ class TicketService:
 
     @staticmethod
     def get_sla_hours_for_ticket(priority_name, category_name=None):
-        """Get SLA hours dynamically from Priority or SLAPolicy, falling back to defaults"""
+        """Get SLA hours from Priority master data, falling back to defaults.
+
+        SLAPolicy rows are intentionally no longer consulted: the SLA
+        Policies UI was removed, so Priority SLA is the single source
+        of truth and edits in Settings take effect immediately.
+        """
         try:
             p_obj = Priority.query.filter(Priority.name.ilike(priority_name)).first() if priority_name else None
-            c_obj = Category.query.filter(Category.name.ilike(category_name)).first() if category_name else None
-
-            if p_obj and c_obj:
-                policy = SLAPolicy.query.filter_by(priority_id=p_obj.id, category_id=c_obj.id).first()
-                if policy:
-                    return policy.resolution_time_hours
-
-            if p_obj:
-                policy = SLAPolicy.query.filter_by(priority_id=p_obj.id, category_id=None).first()
-                if policy:
-                    return policy.resolution_time_hours
-
-            if c_obj:
-                policy = SLAPolicy.query.filter_by(priority_id=None, category_id=c_obj.id).first()
-                if policy:
-                    return policy.resolution_time_hours
 
             if p_obj and p_obj.sla_hours:
                 return p_obj.sla_hours
@@ -361,25 +350,13 @@ class TicketService:
 
     @staticmethod
     def get_response_time_minutes_for_ticket(priority_name, category_name=None):
-        """Get Response SLA minutes dynamically from Priority or SLAPolicy, falling back to defaults"""
+        """Get Response SLA minutes from Priority master data, falling back to defaults.
+
+        SLAPolicy rows are intentionally no longer consulted (see
+        get_sla_hours_for_ticket): Priority is the single source of truth.
+        """
         try:
             p_obj = Priority.query.filter(Priority.name.ilike(priority_name)).first() if priority_name else None
-            c_obj = Category.query.filter(Category.name.ilike(category_name)).first() if category_name else None
-
-            if p_obj and c_obj:
-                policy = SLAPolicy.query.filter_by(priority_id=p_obj.id, category_id=c_obj.id).first()
-                if policy and policy.response_time_minutes:
-                    return policy.response_time_minutes
-
-            if p_obj:
-                policy = SLAPolicy.query.filter_by(priority_id=p_obj.id, category_id=None).first()
-                if policy and policy.response_time_minutes:
-                    return policy.response_time_minutes
-
-            if c_obj:
-                policy = SLAPolicy.query.filter_by(priority_id=None, category_id=c_obj.id).first()
-                if policy and policy.response_time_minutes:
-                    return policy.response_time_minutes
 
             if p_obj and p_obj.response_time_minutes:
                 return p_obj.response_time_minutes

@@ -112,7 +112,7 @@
   background: rgba(17, 24, 39, 0.6);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
-  padding: 10px 14px 10px 40px;
+  padding: 10px 64px 10px 40px;
   color: #fff;
   font-size: 0.92rem;
   transition: all 0.2s ease;
@@ -135,11 +135,32 @@
   height: 18px;
 }
 
-.searchClearBtn {
+.searchRightControls {
   position: absolute;
-  right: 12px;
+  right: 10px;
   top: 50%;
   transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.searchSpinner {
+  color: #60a5fa;
+  animation: searchSpin 0.8s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes searchSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.searchClearBtn {
   background: transparent;
   border: none;
   color: #9ca3af;
@@ -154,6 +175,12 @@
 .searchClearBtn:hover {
   color: #fff;
   background: rgba(255, 255, 255, 0.1);
+}
+
+.tableLoading .tableWrapper,
+.tableLoading .mobileCardList {
+  opacity: 0.65;
+  transition: opacity 0.12s ease;
 }
 
 /* Segmented Status Controls */

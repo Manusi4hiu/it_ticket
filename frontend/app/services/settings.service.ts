@@ -54,18 +54,6 @@ export interface Status {
 
 
 
-export interface SLAPolicy {
-  id: string;
-  priorityId?: string;
-  categoryId?: string;
-  priorityName?: string;
-  categoryName?: string;
-  responseTimeMinutes: number;
-  resolutionTimeHours: number;
-}
-
-
-
 export interface BreakSetting {
   id: string;
   name: string;
@@ -187,26 +175,6 @@ export const settingsApi = {
   },
   deletePriority: async (id: string) => {
     return apiRequest(`/settings/priorities/${id}`, { method: "DELETE" });
-  },
-
-  // SLA Policies
-  getSLAPolicies: async () => {
-    return apiRequest<{ success: boolean; data: SLAPolicy[] }>("/settings/sla-policies");
-  },
-  createSLAPolicy: async (data: Partial<SLAPolicy>) => {
-    return apiRequest<{ success: boolean; data: SLAPolicy }>("/settings/sla-policies", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
-  },
-  updateSLAPolicy: async (id: string, data: Partial<SLAPolicy>) => {
-    return apiRequest<{ success: boolean; data: SLAPolicy }>(`/settings/sla-policies/${id}`, {
-      method: "PUT",
-      body: JSON.stringify(data),
-    });
-  },
-  deleteSLAPolicy: async (id: string) => {
-    return apiRequest(`/settings/sla-policies/${id}`, { method: "DELETE" });
   },
 
   // Departments

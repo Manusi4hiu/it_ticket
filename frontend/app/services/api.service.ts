@@ -106,6 +106,7 @@ interface ApiResponse<T = unknown> {
     data?: T;
     error?: string;
     status?: number;
+    aborted?: boolean;
 }
 
 interface ApiRequestOptions extends RequestInit {
@@ -243,10 +244,18 @@ export async function apiRequest<T>(
 
             return { success: true, data: data as T, status: response.status };
         } catch (error) {
+            const callerAborted = Boolean(externalSignal?.aborted);
+            if (callerAborted) {
+                return {
+                    success: false,
+                    aborted: true,
+                    error: 'Request aborted',
+                };
+            }
+
             logger.error(`[API] Fetch error for ${fullUrl}:`, error);
 
-            const callerAborted = Boolean(externalSignal?.aborted);
-            if (!callerAborted && retries < retryLimit) {
+            if (retries < retryLimit) {
                 retries++;
                 const delay = retries * 750;
                 logger.warn(`[API] Network retry ${retries}…`);
@@ -293,23 +302,26 @@ export const authApi = {
 // Tickets API
 // ---------------------------------------------------------------------------
 export const ticketsApi = {
-    getAll: async (filters?: {
-        status?: string;
-        priority?: string;
-        category?: string;
-        assignedTo?: string;
-        search?: string;
-        is_resolved?: boolean;
-        is_pending?: boolean;
-        startDate?: string;
-        endDate?: string;
-        start_date?: string;
-        end_date?: string;
-        date?: string;
-        page?: number;
-        per_page?: number;
-        teamId?: number | string;
-    }) => {
+    getAll: async (
+        filters?: {
+            status?: string;
+            priority?: string;
+            category?: string;
+            assignedTo?: string;
+            search?: string;
+            is_resolved?: boolean;
+            is_pending?: boolean;
+            startDate?: string;
+            endDate?: string;
+            start_date?: string;
+            end_date?: string;
+            date?: string;
+            page?: number;
+            per_page?: number;
+            teamId?: number | string;
+        },
+        options?: { signal?: AbortSignal }
+    ) => {
         const params = new URLSearchParams();
         if (filters) {
             Object.entries(filters).forEach(([key, value]) => {
@@ -320,7 +332,8 @@ export const ticketsApi = {
         }
         const queryString = params.toString();
         return apiRequest<{ success: boolean; tickets: Ticket[]; total: number; page?: number; per_page?: number }>(
-            `/tickets${queryString ? `?${queryString}` : ''}`
+            `/tickets${queryString ? `?${queryString}` : ''}`,
+            options?.signal ? { signal: options.signal, maxRetries: 0 } : undefined
         );
     },
 

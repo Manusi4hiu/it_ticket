@@ -14,6 +14,7 @@ import {
   Cpu,
   Database,
   Search,
+  X,
   ChevronRight,
   MessageSquare,
   AlertTriangle,
@@ -442,13 +443,22 @@ export default function DevDashboard() {
   // Filter tickets by search query
   const filteredTickets = useMemo(() => {
     if (!searchQuery.trim()) return tickets;
-    const q = searchQuery.toLowerCase();
-    return tickets.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        (t.ticketCode && t.ticketCode.toLowerCase().includes(q)) ||
-        t.submitterName.toLowerCase().includes(q)
+    const tokens = searchQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .map((tok) => tok.replace(/^#+/, ""))
+      .filter(Boolean);
+    return tickets.filter((t) =>
+      tokens.every(
+        (q) =>
+          (t.title || "").toLowerCase().includes(q) ||
+          (t.description || "").toLowerCase().includes(q) ||
+          (t.ticketCode ? t.ticketCode.toLowerCase().includes(q) : false) ||
+          (t.submitterName || "").toLowerCase().includes(q) ||
+          (t.category || "").toLowerCase().includes(q) ||
+          (t.assignedTo || "").toLowerCase().includes(q) ||
+          (t.submitterDepartment || "").toLowerCase().includes(q)
+      )
     );
   }, [tickets, searchQuery]);
 
@@ -753,11 +763,28 @@ export default function DevDashboard() {
           <Search size={16} className={styles.searchIcon} />
           <input
             type="text"
-            placeholder="Search dev backlog (e.g. task name, ID)..."
+            placeholder="Search dev backlog (task, code, assignee, submitter)..."
             className={styles.searchInput}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                setSearchQuery("");
+              }
+            }}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              className={styles.searchClearBtn}
+              onClick={() => setSearchQuery("")}
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <X size={15} />
+            </button>
+          )}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {isAdministrator && (
