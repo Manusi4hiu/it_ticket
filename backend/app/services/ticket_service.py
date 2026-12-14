@@ -860,7 +860,7 @@ class TicketService:
         # Staff non-pemilik (mis. sudah mengoper tiket ke orang lain) DILARANG.
         if actor and not is_admin and ticket.assigned_to_id:
             if int(actor.id) != int(ticket.assigned_to_id):
-                forbidden = [k for k in ('status', 'category', 'priority') if k in data]
+                forbidden = [k for k in ('status', 'category', 'output', 'priority') if k in data]
                 # PERBAIKAN (takeover senyap): perubahan assignee juga WAJIB
                 # beralasan. Sebelumnya 'assignedToId' tidak masuk daftar
                 # terlarang, sehingga staff non-pemilik bisa mengambil alih
@@ -1143,6 +1143,35 @@ class TicketService:
                     # PERBAIKAN: sama seperti priority - flag hanya di-set bila
                     # kategori benar-benar berubah (lihat catatan di blok priority).
                     category_changed = True
+
+        if 'output' in data:
+            raw_output = str(data.get('output') or '').strip()
+            if raw_output:
+                output_obj = Output.query.filter(db.func.lower(Output.name) == raw_output.lower()).first()
+                if not output_obj or not output_obj.is_active or output_obj.team_id not in (None, ticket.team_id):
+                    raise ValueError("Output tidak tersedia untuk team ini")
+                new_output_val = output_obj.name
+            else:
+                new_output_val = None
+
+            old_output_val = ticket.output
+            if (old_output_val or '') != (new_output_val or ''):
+                if user_id:
+                    old_lbl = old_output_val or 'None'
+                    new_lbl = new_output_val or 'None'
+                    note_content = (
+                        f"<p><strong>Output diganti dari '{old_lbl}' menjadi '{new_lbl}'</strong></p>"
+                    )
+                    output_reason = str(data.get('reason') or data.get('adminReason') or '').strip()
+                    if output_reason:
+                        note_content += f"<p><em>Reason:</em> {sanitize_html(output_reason)}</p>"
+                    ticket.notes.append(TicketNote(
+                        ticket_id=ticket.id,
+                        content=sanitize_html(note_content, allowed_tags=NOTE_ALLOWED_TAGS),
+                        author_id=user_id,
+                        is_internal=True
+                    ))
+                ticket.output = new_output_val
 
         if 'resolutionSummary' in data:
             ticket.resolution_summary = sanitize_html(str(data['resolutionSummary']).strip())
@@ -1985,6 +2014,18 @@ class TicketService:
         depts = depts_query.group_by(Ticket.submitter_department).all()
         by_department = {dept: count for dept, count in depts if dept}
 
+        # Output breakdown (tiket DIBUAT dalam jendela bila ada)
+        outs_query = db.session.query(Ticket.output, db.func.count(Ticket.id)).filter(Ticket.category != DEV_CATEGORY)
+        if team_id is not None:
+            outs_query = outs_query.filter(Ticket.team_id == team_id)
+        elif team_ids is not None:
+            outs_query = outs_query.filter(Ticket.team_id.in_(team_ids))
+        if user_id:
+            outs_query = outs_query.filter(Ticket.assigned_to_id == user_id)
+        outs_query = _in_window(outs_query)
+        outs = outs_query.group_by(Ticket.output).all()
+        by_output = {out: count for out, count in outs if out}
+
         # Trend data harian — batas hari zona pelaporan agar sesuai hari yang
         # dilihat user. `days` dari query param (default 7, maks 90). Tanpa
         # jendela valid -> loop N hari terakhir (legacy). Jendela kosong
@@ -2051,5 +2092,6 @@ class TicketService:
             'byPriority': by_priority,
             'byCategory': by_category,
             'byDepartment': by_department,
+            'byOutput': by_output,
             'trend': trend
         }

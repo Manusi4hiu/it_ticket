@@ -70,6 +70,7 @@ export function useTicketActions({
   const [status, setStatus] = useState<string>(initialTicket?.status || "New");
   const [priority, setPriority] = useState(initialTicket?.priority || "medium");
   const [category, setCategory] = useState(initialTicket?.category || "Uncategorized");
+  const [output, setOutput] = useState(initialTicket?.output || "");
   const [assignedTo, setAssignedTo] = useState(initialTicket?.assignedTo || "");
   const [collaborators, setCollaborators] = useState<string[]>(
     initialTicket?.collaborators || []
@@ -84,6 +85,7 @@ export function useTicketActions({
     setStatus(initialTicket.status || "New");
     setPriority(initialTicket.priority || "medium");
     setCategory(initialTicket.category || "Uncategorized");
+    setOutput(initialTicket.output || "");
     setAssignedTo(initialTicket.assignedTo || "");
     setCollaborators(initialTicket.collaborators || []);
     setCollaboratorIds((initialTicket.collaboratorIds || []).map(String));
@@ -246,6 +248,7 @@ export function useTicketActions({
         setTicket(updated);
         setStatus(updated.status);
         setCategory(updated.category);
+        setOutput(updated.output || "");
         setPriority(updated.priority);
         setAssignedTo(updated.assignedTo || "");
         toast({ title: "Saved", description: `${displayName} updated.`, variant: "success" });
@@ -253,12 +256,14 @@ export function useTicketActions({
         toast({ title: "Error", description: `Failed to update ${displayName}.`, variant: "destructive" });
         if (field === 'priority') setPriority(ticket.priority);
         if (field === 'category') setCategory(ticket.category);
+        if (field === 'output') setOutput(ticket.output || "");
         if (field === 'assignedToId') setAssignedTo(ticket.assignedTo || "");
       }
     } catch {
       toast({ title: "Error", description: `Failed to update ${displayName}.`, variant: "destructive" });
       if (field === 'priority') setPriority(ticket.priority);
       if (field === 'category') setCategory(ticket.category);
+      if (field === 'output') setOutput(ticket.output || "");
       if (field === 'assignedToId') setAssignedTo(ticket.assignedTo || "");
     }
   };
@@ -324,6 +329,12 @@ export function useTicketActions({
     }
     setCategory(val);
     handleUpdateField('category', val, 'Category');
+  };
+
+  const handleOutputChange = (val: string) => {
+    const normalized = val === "__none__" ? "" : val;
+    setOutput(normalized);
+    handleUpdateField('output', normalized || null, 'Output');
   };
 
   const handleAssignedToChange = (val: string) => {
@@ -420,6 +431,7 @@ export function useTicketActions({
       if (updated) {
         setTicket(updated);
         setCategory(updated.category);
+        setOutput(updated.output || "");
         dialogSavedRef.current = true;
         setShowCategoryDialog(false);
         setCategoryOverride(null);
@@ -487,6 +499,7 @@ export function useTicketActions({
         setTicket(updated);
         setStatus(updated.status);
         setCategory(updated.category);
+        setOutput(updated.output || "");
         setPriority(updated.priority);
         setAssignedTo(updated.assignedTo || "");
         dialogSavedRef.current = true;
@@ -685,6 +698,7 @@ export function useTicketActions({
         setTicket(final);
         setStatus(final.status);
         setCategory(final.category);
+        setOutput(final.output || "");
         setShowResolveDialog(false);
         setResolutionSummary("");
         setResolutionImage(null);
@@ -899,6 +913,7 @@ export function useTicketActions({
     status, setStatus,
     priority, setPriority,
     category, setCategory,
+    output, setOutput,
     assignedTo, setAssignedTo,
     collaborators,
     collaboratorIds,
@@ -957,6 +972,7 @@ export function useTicketActions({
     handleStatusChange,
     handlePriorityChange,
     handleCategoryChange,
+    handleOutputChange,
     handleAssignedToChange,
     handleAddCollaborator,
     handleRemoveCollaborator,

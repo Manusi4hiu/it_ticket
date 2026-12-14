@@ -98,6 +98,7 @@ export interface TicketStats {
     byPriority: Record<string, number>;
     byCategory: Record<string, number>;
     byDepartment: Record<string, number>;
+    byOutput?: Record<string, number>;
     trend: TicketTrend[];
     avgResolutionTime: number;
 }

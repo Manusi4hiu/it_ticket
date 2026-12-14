@@ -307,6 +307,7 @@ export const ticketsApi = {
             status?: string;
             priority?: string;
             category?: string;
+            output?: string;
             assignedTo?: string;
             search?: string;
             is_resolved?: boolean;

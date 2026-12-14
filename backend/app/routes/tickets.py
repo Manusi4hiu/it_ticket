@@ -53,6 +53,7 @@ def _is_system_note_content(content):
         '<strong>ticket assigned to',
         '<strong>ticket resolved',
         '<strong>kategori diganti',
+        '<strong>output diganti',
         '<strong>status diganti',
         '<strong>assignee diganti',
         '<strong>prioritas diganti',
@@ -110,6 +111,7 @@ def get_tickets():
     exclude_status = request.args.get('exclude_status')
     priority = request.args.get('priority')
     category = request.args.get('category')
+    output_param = request.args.get('output')
     assigned_to = request.args.get('assignedTo')
     search = (request.args.get('search') or '').strip()
     is_resolved = request.args.get('is_resolved', type=lambda v: v.lower() == 'true')
@@ -197,6 +199,18 @@ def get_tickets():
             query = query.filter(db.func.lower(Ticket.category).in_(category_list))
     else:
         query = query.filter(Ticket.category != DEV_CATEGORY)
+    if output_param:
+        none_tokens = ('none', 'null', '__none__')
+        output_values = [o.strip() for o in output_param.split(',') if o.strip()]
+        has_none_output = any(o.lower() in none_tokens for o in output_values)
+        named_outputs = [o.lower() for o in output_values if o.lower() not in none_tokens]
+        out_conds = []
+        if has_none_output:
+            out_conds.append(db.or_(Ticket.output.is_(None), Ticket.output == ''))
+        if named_outputs:
+            out_conds.append(db.func.lower(Ticket.output).in_(named_outputs))
+        if out_conds:
+            query = query.filter(db.or_(*out_conds))
     if assigned_to:
         unassigned_tokens = ('unassigned', 'null', 'none')
         assigned_values = [a.strip() for a in assigned_to.split(',') if a.strip()]
@@ -249,6 +263,7 @@ def get_tickets():
                         Ticket.title.ilike(f'%{_esc_raw}%', escape='\\'),
                         Ticket.submitter_name.ilike(f'%{_esc_raw}%', escape='\\'),
                         Ticket.category.ilike(f'%{_esc_raw}%', escape='\\'),
+                        Ticket.output.ilike(f'%{_esc_raw}%', escape='\\'),
                         Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_raw}%', escape='\\')),
                     )
                 )
@@ -258,6 +273,7 @@ def get_tickets():
                 db.func.coalesce(Ticket.description, '') + ' ' +
                 db.func.coalesce(Ticket.submitter_name, '') + ' ' +
                 db.func.coalesce(Ticket.category, '') + ' ' +
+                db.func.coalesce(Ticket.output, '') + ' ' +
                 db.func.coalesce(Ticket.submitter_department, '')
             )
             # Use to_tsquery() explicitly — .match() falls back to plainto_tsquery()
@@ -281,6 +297,7 @@ def get_tickets():
                         Ticket.description.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.submitter_name.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.category.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.output.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.submitter_department.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_tok}%', escape='\\')),
                     ])
@@ -304,6 +321,7 @@ def get_tickets():
                         Ticket.description.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.submitter_name.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.category.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.output.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.submitter_department.ilike(f'%{_esc_tok}%', escape='\\'),
                         Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_tok}%', escape='\\')),
                     ]
@@ -314,6 +332,7 @@ def get_tickets():
                         _sqlite_word_prefix(Ticket.description, _esc_tok),
                         _sqlite_word_prefix(Ticket.submitter_name, _esc_tok),
                         _sqlite_word_prefix(Ticket.category, _esc_tok),
+                        _sqlite_word_prefix(Ticket.output, _esc_tok),
                         _sqlite_word_prefix(Ticket.submitter_department, _esc_tok),
                         Ticket.assigned_user.has(_sqlite_word_prefix(User.full_name, _esc_tok)),
                     ]
@@ -328,6 +347,7 @@ def get_tickets():
                 _sqlite_word_prefix(Ticket.title, _esc_first),
                 _sqlite_word_prefix(Ticket.submitter_name, _esc_first),
                 _sqlite_word_prefix(Ticket.category, _esc_first),
+                _sqlite_word_prefix(Ticket.output, _esc_first),
                 Ticket.assigned_user.has(_sqlite_word_prefix(User.full_name, _esc_first)),
             ]
             if len(clean_raw) >= 3:
@@ -337,6 +357,7 @@ def get_tickets():
                     Ticket.title.ilike(f'%{_esc_first}%', escape='\\'),
                     Ticket.submitter_name.ilike(f'%{_esc_first}%', escape='\\'),
                     Ticket.category.ilike(f'%{_esc_first}%', escape='\\'),
+                    Ticket.output.ilike(f'%{_esc_first}%', escape='\\'),
                     Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_first}%', escape='\\')),
                 ])
 

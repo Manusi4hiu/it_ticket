@@ -29,7 +29,7 @@ import {
 } from "~/components/ui/select/select";
 import { Badge } from "~/components/ui/badge/badge";
 import type { Agent, Ticket } from "~/services/ticket.service";
-import type { Priority, Category, Status } from "~/services/settings.service";
+import type { Priority, Category, Output, Status } from "~/services/settings.service";
 import { sortStatusesByWorkflow, canTakeTicket } from "~/utils/ticket-ui";
 import type { CurrentUser } from "../types";
 import styles from "../style.module.css";
@@ -44,6 +44,7 @@ interface TicketActionsPanelProps {
   statuses: Status[];
   priorities: Priority[];
   categories: Category[];
+  outputs: Output[];
   currentUser: CurrentUser | null;
   isAdministrator: boolean;
   isManagement: boolean;
@@ -54,6 +55,7 @@ interface TicketActionsPanelProps {
   status: string;
   priority: string;
   category: string;
+  output: string;
   assignedTo: string;
   collaborators: string[];
   collaboratorIds: string[];
@@ -64,6 +66,7 @@ interface TicketActionsPanelProps {
   onStatusChange: (value: string) => void;
   onPriorityChange: (value: string) => void;
   onCategoryChange: (value: string) => void;
+  onOutputChange: (value: string) => void;
   onAssignedToChange: (value: string) => void;
   onNoteChange: (value: string) => void;
   onNoteImageChange?: (file: File | null) => void;
@@ -100,6 +103,7 @@ export function TicketActionsPanel({
   statuses,
   priorities,
   categories,
+  outputs,
   currentUser,
   isAdministrator,
   isManagement,
@@ -107,6 +111,7 @@ export function TicketActionsPanel({
   status,
   priority,
   category,
+  output,
   assignedTo,
   collaborators,
   collaboratorIds,
@@ -115,6 +120,7 @@ export function TicketActionsPanel({
   onStatusChange,
   onPriorityChange,
   onCategoryChange,
+  onOutputChange,
   onAssignedToChange,
   onNoteChange,
   onNoteImageChange,
@@ -267,6 +273,48 @@ export function TicketActionsPanel({
               </div>
             )}
           </div>
+
+          {/* Output */}
+          {(outputs.length > 0 || Boolean(ticket.output)) && (
+            <div className={styles.formGroup}>
+              <Label htmlFor="output">Ticket Output</Label>
+              {canEditTicket ? (
+                <Select value={output || "__none__"} onValueChange={onOutputChange}>
+                  <SelectTrigger id="output">
+                    <SelectValue placeholder="No Output" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">No Output</SelectItem>
+                    {ticket.output &&
+                      !outputs.some(
+                        (o) => o.name.toLowerCase() === ticket.output!.toLowerCase()
+                      ) && (
+                        <SelectItem value={ticket.output} disabled>
+                          {ticket.output} (Legacy / Lintas Tim)
+                        </SelectItem>
+                      )}
+                    {outputs.map((o) => (
+                      <SelectItem key={o.id} value={o.name}>
+                        {o.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div className={styles.priorityContainer}>
+                  <span
+                    className={styles.priorityBadge}
+                    style={{
+                      backgroundColor: "var(--color-neutral-2)",
+                      color: "var(--color-neutral-11)",
+                    }}
+                  >
+                    {ticket.output || "—"}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Assignee */}
           <div className={styles.formGroup}>

@@ -35,7 +35,7 @@ import {
   type Ticket,
   type Agent
 } from "~/services/ticket.service";
-import { settingsApi, type Status, type Category, type Priority, type Team } from "~/services/settings.service";
+import { settingsApi, type Status, type Category, type Output, type Priority, type Team } from "~/services/settings.service";
 import { usersApi } from "~/services/api.service";
 import { runWithAuth } from "~/services/session.service";
 import { sortStatusesByWorkflow, getStatusWorkflowRank, canTakeTicket, inferFilterGroup, filterCategoriesForTeam } from "~/utils/ticket-ui";
@@ -47,10 +47,11 @@ export async function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
 
   // Fetch teams & user team scoping
-  const [teamsRes, statusResponse, categoryResponse, priorityResponse] = await Promise.all([
+  const [teamsRes, statusResponse, categoryResponse, outputResponse, priorityResponse] = await Promise.all([
     settingsApi.getTeams(),
     settingsApi.getStatuses(),
     settingsApi.getCategories(),
+    settingsApi.getOutputs(),
     settingsApi.getPriorities(),
   ]);
 
@@ -94,6 +95,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     status: !statusParam ? defaultNewStatus : (statusParam === "all" ? undefined : statusParam),
     priority: url.searchParams.get("priority") || undefined,
     category: url.searchParams.get("category") || undefined,
+    output: url.searchParams.get("output") || undefined,
     assignedTo: url.searchParams.get("assignedTo") || undefined,
     search: url.searchParams.get("search")?.trim() || undefined,
     startDate: url.searchParams.get("startDate") || undefined,
@@ -119,6 +121,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
     // Dropdown filter tersinkron master data: hanya yang Active dan milik team aktif (atau Global).
     categories: filterCategoriesForTeam((categoryResponse.data?.data || []) as Category[], selectedTeamId),
+    outputs: filterCategoriesForTeam((outputResponse.data?.data || []) as Output[], selectedTeamId),
     priorities: ((priorityResponse.data?.data || []) as Priority[]).filter((p: any) => p.isActive !== false),
     stats: statsResponse,
     filters,
@@ -156,6 +159,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     agents, 
     statuses, 
     categories, 
+    outputs,
     priorities,
     stats,
     filters: initialFilters,
@@ -239,6 +243,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       status: !statusParam ? defaultNewStatus : (statusParam === "all" ? undefined : statusParam),
       priority: searchParams.get("priority") || undefined,
       category: searchParams.get("category") || undefined,
+      output: searchParams.get("output") || undefined,
       assignedTo: searchParams.get("assignedTo") || undefined,
       search: urlSearch || undefined,
       startDate: searchParams.get("startDate") || undefined,
@@ -320,6 +325,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     applyPendingSearchToParams(next);
     next.set("teamId", newTeamId);
     next.delete("category");
+    next.delete("output");
     next.delete("assignedTo");
     next.delete("page");
     skipNextUrlSyncRef.current = true;
@@ -334,6 +340,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const [activeHeaderDropdown, setActiveHeaderDropdown] = useState<string | null>(null);
   const [assigneeSearch, setAssigneeSearch] = useState("");
   const [categorySearch, setCategorySearch] = useState("");
+  const [outputSearch, setOutputSearch] = useState("");
   const tableRef = useRef<HTMLDivElement>(null);
   const filterBarRef = useRef<HTMLDivElement>(null);
 
@@ -914,10 +921,12 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const currentAssignedToList = getFilterList("assignedTo");
   const currentPriorityList = getFilterList("priority");
   const currentCategoryList = getFilterList("category");
+  const currentOutputList = getFilterList("output");
   const currentAssignedTo = currentAssignedToList.length ? currentAssignedToList.join(",") : "";
   const currentPriority = currentPriorityList.length ? currentPriorityList.join(",") : "";
   const currentCategory = currentCategoryList.length ? currentCategoryList.join(",") : "";
-  const hasActiveFilters = Boolean((currentStatusParam && currentStatusParam !== "all") || currentAssignedTo || currentPriority || currentCategory || currentStartDate || currentEndDate || urlSearch);
+  const currentOutput = currentOutputList.length ? currentOutputList.join(",") : "";
+  const hasActiveFilters = Boolean((currentStatusParam && currentStatusParam !== "all") || currentAssignedTo || currentPriority || currentCategory || currentOutput || currentStartDate || currentEndDate || urlSearch);
 
   // Filtered lists for popover search
   const filteredAgents = useMemo(() => {
@@ -929,6 +938,11 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     if (!categorySearch.trim()) return categories;
     return categories.filter(c => c.name.toLowerCase().includes(categorySearch.toLowerCase()));
   }, [categories, categorySearch]);
+
+  const filteredOutputs = useMemo(() => {
+    if (!outputSearch.trim()) return outputs;
+    return outputs.filter(o => o.name.toLowerCase().includes(outputSearch.toLowerCase()));
+  }, [outputs, outputSearch]);
 
   const renderAssigneePopover = (alignRight: boolean = false) => (
     <div
@@ -1047,6 +1061,54 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     </div>
   );
 
+  const renderOutputPopover = (alignRight: boolean = false) => (
+    <div
+      className={`${styles.columnFilterPopover} ${alignRight ? styles.columnFilterPopoverRight : ""}`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {outputs.length > 6 && (
+        <input
+          type="text"
+          placeholder="Filter output..."
+          className={styles.columnFilterSearch}
+          value={outputSearch}
+          onChange={(e) => setOutputSearch(e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+        />
+      )}
+      <div
+        className={`${styles.columnFilterItem} ${currentOutputList.length === 0 ? styles.columnFilterItemActive : ""}`}
+        onClick={() => handleFilterChange("output", "all")}
+      >
+        <span>All Outputs</span>
+        {currentOutputList.length === 0 && <Check size={14} />}
+      </div>
+      <div
+        className={`${styles.columnFilterItem} ${currentOutputList.some(v => v.toLowerCase() === "none") ? styles.columnFilterItemActive : ""}`}
+        onClick={() => toggleFilterValue("output", "none")}
+      >
+        <span>No Output</span>
+        {currentOutputList.some(v => v.toLowerCase() === "none") && <Check size={14} />}
+      </div>
+      {filteredOutputs.length > 0 && (
+        <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0" }} />
+      )}
+      {filteredOutputs.map((o) => {
+        const isSelected = currentOutputList.some(v => v.toLowerCase() === o.name.toLowerCase());
+        return (
+          <div
+            key={o.id}
+            className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
+            onClick={() => toggleFilterValue("output", o.name)}
+          >
+            <span>{o.name}</span>
+            {isSelected && <Check size={14} />}
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className={styles.container}>
       <div className={styles.header}>
@@ -1077,7 +1139,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
               <Search className={styles.searchIcon} />
               <input 
                 type="text" 
-                placeholder="Search summary, code, description, submitter, assignee, or category..." 
+                placeholder="Search summary, code, description, submitter, assignee, category, or output..." 
                 className={styles.searchInput}
                 value={searchValue}
                 onChange={(e) => setSearchValue(e.target.value)}
@@ -1242,6 +1304,18 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
               </button>
               {activeHeaderDropdown === "filterCategory" && renderCategoryPopover(true)}
             </div>
+
+            <div className={styles.filterItem}>
+              <button
+                type="button"
+                className={`${styles.filterDropdownBtn} ${currentOutput ? styles.filterDropdownBtnActive : ""}`}
+                onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "filterOutput" ? null : "filterOutput")}
+              >
+                <span>Output {currentOutput ? `(${currentOutputList.length})` : ""}</span>
+                <ChevronDown size={13} style={{ transform: activeHeaderDropdown === "filterOutput" ? "rotate(180deg)" : "none" }} />
+              </button>
+              {activeHeaderDropdown === "filterOutput" && renderOutputPopover(true)}
+            </div>
           </div>
 
           {/* 3. Active filter indicators if any */}
@@ -1273,6 +1347,12 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                   <span className={styles.filterPill}>
                     Category: {currentCategory}
                     <span className={styles.filterPillClose} onClick={() => handleFilterChange("category", "all")}><X size={12} /></span>
+                  </span>
+                )}
+                {currentOutput && (
+                  <span className={styles.filterPill}>
+                    Output: {currentOutputList.map(v => v.toLowerCase() === "none" ? "No Output" : v).join(", ")}
+                    <span className={styles.filterPillClose} onClick={() => handleFilterChange("output", "all")}><X size={12} /></span>
                   </span>
                 )}
                 {(currentStartDate || currentEndDate) && (
@@ -1381,6 +1461,25 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                   </div>
                 </th>
 
+                {/* OUTPUT Column Header with Popover Filter */}
+                <th style={{ width: '135px' }}>
+                  <div className={styles.thFilterContainer}>
+                    <button
+                      type="button"
+                      className={`${styles.thFilterButton} ${currentOutput ? styles.thFilterButtonActive : ""}`}
+                      onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "output" ? null : "output")}
+                    >
+                      <span>
+                        Output
+                        {currentOutput && <span className={styles.filterBadgeDot} />}
+                      </span>
+                      <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "output" ? "rotate(180deg)" : "none" }} />
+                    </button>
+
+                    {activeHeaderDropdown === "output" && renderOutputPopover(true)}
+                  </div>
+                </th>
+
                 {/* CREATED Column Header with Popover Filter */}
                 <th style={{ width: '140px' }}>
                   <div className={styles.thFilterContainer}>
@@ -1405,7 +1504,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             <tbody>
               {sortedTickets.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdministrator ? 9 : 8}>
+                  <td colSpan={isAdministrator ? 10 : 9}>
                     <div className={styles.emptyState}>
                       <Inbox className={styles.emptyIcon} />
                       <p>No tickets found matching your filters</p>
@@ -1466,6 +1565,13 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                       </span>
                     </td>
                     <td>
+                      {ticket.output ? (
+                        <span className={styles.outputBadge}>{ticket.output}</span>
+                      ) : (
+                        <span style={{ fontSize: '0.8rem', color: 'rgba(148, 163, 184, 0.55)' }}>—</span>
+                      )}
+                    </td>
+                    <td>
                       {new Date(ticket.createdAt).toLocaleDateString('id-ID', {
                         day: '2-digit',
                         month: 'short',
@@ -1511,6 +1617,9 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                     <span className={styles.ticketKey}>{ticket.ticketCode || ticket.id}</span>
                     {ticket.category && (
                       <span className={styles.mobileCategoryBadge}>{ticket.category}</span>
+                    )}
+                    {ticket.output && (
+                      <span className={styles.mobileOutputBadge}>{ticket.output}</span>
                     )}
                   </div>
                   <div className={styles.mobileCardStatusGroup}>
