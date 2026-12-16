@@ -8,7 +8,8 @@ import { Alert } from "~/components/ui/alert/alert";
 import { Form, redirect, Link, useSearchParams } from "react-router";
 import type { Route } from "./+types/route";
 import { login } from "~/services/auth.service";
-import { createUserSession, destroyLocalSessionCookie } from "~/services/session.service";
+import { createUserSession, destroyLocalSessionCookie, getClientIp } from "~/services/session.service";
+import { runWithServerClientIp } from "~/services/ssr-client-ip.server";
 import { PwaInstallButton } from "~/components/pwa-install-prompt";
 import { publicAsset } from "~/utils/asset";
 import styles from "./style.module.css";
@@ -35,7 +36,9 @@ export async function action({ request }: Route.ActionArgs) {
       return Response.json({ error: 'Username dan password wajib diisi' }, { status: 400 });
     }
 
-    const result = await login({ username, password });
+    const result = await runWithServerClientIp(getClientIp(request), () =>
+      login({ username, password })
+    );
 
     if (!result.success || !result.user || !result.token) {
       return Response.json({ error: result.error || 'Login failed' }, { status: 400 });

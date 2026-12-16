@@ -1,6 +1,7 @@
 import { createCookieSessionStorage } from 'react-router';
 import type { AuthUser } from './auth.service';
 import { runWithServerToken } from './ssr-auth.server';
+import { runWithServerClientIp } from './ssr-client-ip.server';
 
 const _DEFAULT_SESSION_SECRET = 'default-secret-change-in-production';
 let _warnedDefaultSecret = false;
@@ -125,13 +126,30 @@ export async function requireRole(request: Request, allowedRoles: string[]): Pro
   return session;
 }
 
+/**
+ * Extract the real visitor IP from the incoming SSR request.
+ * nginx forwards `x-forwarded-for` (first entry = original client) and/or
+ * `x-real-ip`; without a proxy header there is no trustworthy source.
+ */
+export function getClientIp(request: Request): string | null {
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) {
+    const first = xff.split(',')[0].trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get('x-real-ip');
+  if (realIp && realIp.trim()) return realIp.trim();
+  return null;
+}
+
 /** Run loader/action with optional session bound to current SSR request context. */
 export async function runWithUserSession<T>(
   request: Request,
   fn: (session: UserSession | null) => Promise<T>
 ): Promise<T> {
   const session = await getUserSession(request);
-  return runWithServerToken(session?.authToken ?? null, () => fn(session));
+  return runWithServerClientIp(getClientIp(request), () =>
+    runWithServerToken(session?.authToken ?? null, () => fn(session)));
 }
 
 /** Require authenticated user and run loader/action isolated to their request JWT. */
@@ -140,7 +158,8 @@ export async function runWithAuth<T>(
   fn: (session: UserSession) => Promise<T>
 ): Promise<T> {
   const session = await requireAuth(request);
-  return runWithServerToken(session.authToken ?? null, () => fn(session));
+  return runWithServerClientIp(getClientIp(request), () =>
+    runWithServerToken(session.authToken ?? null, () => fn(session)));
 }
 
 /** Require specific role(s) and run loader/action isolated to that user's request JWT. */
@@ -150,7 +169,8 @@ export async function runWithRole<T>(
   fn: (session: UserSession) => Promise<T>
 ): Promise<T> {
   const session = await requireRole(request, allowedRoles);
-  return runWithServerToken(session.authToken ?? null, () => fn(session));
+  return runWithServerClientIp(getClientIp(request), () =>
+    runWithServerToken(session.authToken ?? null, () => fn(session)));
 }
 
 /** Destroy any leftover session cookie without calling backend (used on 401 expiry recovery). */
@@ -165,12 +185,14 @@ export async function logout(request: Request) {
   const token = session.get('authToken');
   if (token) {
     const baseUrl = typeof process !== 'undefined' && process.env.API_URL ? process.env.API_URL : 'http://127.0.0.1:5000/api';
+    const clientIp = getClientIp(request);
     try {
       await fetch(`${baseUrl}/auth/logout`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...(clientIp ? { 'X-Forwarded-For': clientIp } : {})
         }
       });
     } catch (e) {

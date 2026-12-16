@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import logging
 
@@ -13,6 +14,14 @@ logger = logging.getLogger(__name__)
 IP_MAX_LEN = 45
 
 
+def _is_loopback(addr):
+    """True bila addr adalah alamat loopback (127.0.0.0/8 atau ::1)."""
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except (TypeError, ValueError):
+        return False
+
+
 def _client_ip():
     """Ambil IP client secara aman.
 
@@ -20,6 +29,11 @@ def _client_ip():
     dikontrol siapa pun (proxy tepercaya umumnya hanya MENAMBAHKAN entri di
     belakang, entri pertama tetap milik klien). Aplikasi ini tidak memakai
     ProxyFix, jadi nilainya tidak boleh dipercaya tanpa pembatasan.
+
+    Karena itu XFF hanya dipercaya bila koneksi TCP datang dari loopback
+    (frontend SSR / reverse proxy lokal sendiri memanggil backend via
+    127.0.0.1/::1). Request langsung dari jaringan (remote_addr bukan
+    loopback) bisa mengarang XFF, jadi diabaikan demi anti-spoofing.
     """
     if not has_request_context():
         return None
@@ -27,7 +41,7 @@ def _client_ip():
     ip = request.remote_addr
 
     xff = request.headers.get('X-Forwarded-For')
-    if xff:
+    if xff and _is_loopback(ip):
         first = xff.split(',')[0].strip()
         if first:
             ip = first

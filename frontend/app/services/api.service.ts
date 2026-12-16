@@ -45,9 +45,14 @@ const logger = {
 // ---------------------------------------------------------------------------
 let clientAuthToken: string | null = null;
 let serverTokenGetter: (() => string | null) | null = null;
+let serverClientIpGetter: (() => string | null) | null = null;
 
 export function registerServerTokenGetter(getter: () => string | null) {
     serverTokenGetter = getter;
+}
+
+export function registerServerClientIpGetter(getter: () => string | null) {
+    serverClientIpGetter = getter;
 }
 
 export function setAuthToken(token: string | null) {
@@ -154,6 +159,14 @@ export async function apiRequest<T>(
 
     if (isServer) {
         headers['Connection'] = 'close';
+        // SSR server-to-backend call: forward the real visitor IP so backend
+        // logs (e.g. "Ticket Created") record the user's IP, not 127.0.0.1.
+        // Browser requests never set this header — the client has no trusted
+        // IP source and must not fabricate one.
+        const clientIp = serverClientIpGetter ? serverClientIpGetter() : null;
+        if (clientIp) {
+            headers['X-Forwarded-For'] = clientIp;
+        }
     }
 
     // Ensure endpoint starts with /
