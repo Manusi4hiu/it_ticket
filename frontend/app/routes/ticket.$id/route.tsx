@@ -309,7 +309,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
         {/* ── Dialogs ── */}
         <ResolveDialog
           open={actions.showResolveDialog}
-          onOpenChange={actions.setShowResolveDialog}
+          onOpenChange={actions.handleResolveDialogChange}
           categories={categories}
           resolveCategory={actions.resolveCategory}
           onResolveCategoryChange={actions.setResolveCategory}

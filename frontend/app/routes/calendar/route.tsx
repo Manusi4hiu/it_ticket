@@ -509,38 +509,36 @@ export default function TicketCalendar() {
     });
   }, [tickets, selectedTeam, searchQuery, selectedCategory, selectedPriority, selectedStatus]);
 
+  // Tanggal efektif tiket di kalender sesuai mode (`deadline` vs `created`).
+  // Tiket IT tidak dijadwalkan di akhir pekan/hari libur pada mode deadline,
+  // sedangkan tiket CORCOM (`teamCode === "COC"`) beroperasi 24/7 dan tetap tampil.
+  const getCalendarTicketDate = React.useCallback(
+    (ticket: Ticket): Date | null => {
+      const raw = dateField === "deadline" ? ticket.slaDeadline : ticket.createdAt;
+      if (!raw) return null;
+      const dt = new Date(raw);
+      if (isNaN(dt.getTime())) return null;
+      if (dateField === "deadline" && ticket.teamCode !== "COC") {
+        const dow = dt.getDay();
+        if (dow === 0 || dow === 6 || !isWorkingDay(dt, holidays)) {
+          return null;
+        }
+      }
+      return dt;
+    },
+    [dateField, holidays],
+  );
+
   // Map tickets to calendar days and sort chronologically by deadline/created time
 
   const ticketsByDay = useMemo(() => {
     const map: Record<string, Ticket[]> = {};
 
     filteredTickets.forEach((ticket) => {
-      const isDesign =
-        ticket.teamCode === "COC";
-
-      // Di mode deadline: gunakan slaDeadline.
-      // Tiket IT tanpa deadline tidak boleh ditampilkan di kalender target deadline.
+      // Di mode deadline: gunakan slaDeadline (IT wajib di hari/jam kerja, CORCOM 24/7).
       // Di mode created: gunakan createdAt.
-      const dateToCompare = dateField === "deadline" ? ticket.slaDeadline : ticket.createdAt;
-
-      if (!dateToCompare) return;
-
-      const dateObj = new Date(dateToCompare);
-      if (isNaN(dateObj.getTime())) return;
-
-      // Aturan bisnis: Jika melihat SLA Target Deadline, tanggal akhir pekan (Sabtu/Minggu)
-      // dan hari libur nasional harus kosong untuk tiket IT (tidak boleh ada deadline IT di hari libur).
-      if (dateField === "deadline") {
-        if (!isDesign) {
-          const dayOfWeek = dateObj.getDay();
-          if (dayOfWeek === 0 || dayOfWeek === 6) {
-            return;
-          }
-          if (!isWorkingDay(dateObj, holidays)) {
-            return;
-          }
-        }
-      }
+      const dateObj = getCalendarTicketDate(ticket);
+      if (!dateObj) return;
 
       const key = `${dateObj.getFullYear()}-${dateObj.getMonth()}-${dateObj.getDate()}`;
 
@@ -563,22 +561,13 @@ export default function TicketCalendar() {
     });
 
     return map;
-  }, [filteredTickets, dateField, holidays]);
+  }, [filteredTickets, getCalendarTicketDate, dateField]);
 
   // Ringkasan beban kerja dan target rilis bulanan (untuk visualisasi hari padat vs longgar)
   const monthSummary = useMemo(() => {
     const inMonth = filteredTickets.filter((t) => {
-      const isDesign = t.teamCode === "COC";
-      const d = dateField === "deadline" ? t.slaDeadline : t.createdAt;
-      if (!d) return false;
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return false;
-      if (dateField === "deadline" && !isDesign) {
-        const dayOfWeek = dt.getDay();
-        if (dayOfWeek === 0 || dayOfWeek === 6) return false;
-        if (!isWorkingDay(dt, holidays)) return false;
-      }
-      return dt.getFullYear() === year && dt.getMonth() === month;
+      const dt = getCalendarTicketDate(t);
+      return dt !== null && dt.getFullYear() === year && dt.getMonth() === month;
     });
 
     const total = inMonth.length;
@@ -646,7 +635,7 @@ export default function TicketCalendar() {
 
       peakCount,
     };
-  }, [filteredTickets, dateField, year, month, holidays]);
+  }, [filteredTickets, getCalendarTicketDate, year, month]);
 
   // Helper to check if a day is today
 
@@ -670,21 +659,15 @@ export default function TicketCalendar() {
   const monthAgendaTickets = useMemo(() => {
     const list: { date: Date; ticket: Ticket }[] = [];
     filteredTickets.forEach((t) => {
-      const d = dateField === "deadline" ? t.slaDeadline : t.createdAt;
-      if (!d) return;
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return;
-      if (dateField === "deadline") {
-        const dow = dt.getDay();
-        if (dow === 0 || dow === 6 || !isWorkingDay(dt, holidays)) return;
-      }
+      const dt = getCalendarTicketDate(t);
+      if (!dt) return;
       if (dt.getFullYear() === year && dt.getMonth() === month) {
         list.push({ date: dt, ticket: t });
       }
     });
     list.sort((a, b) => a.date.getTime() - b.date.getTime());
     return list;
-  }, [filteredTickets, dateField, year, month, holidays]);
+  }, [filteredTickets, getCalendarTicketDate, year, month]);
 
   // Helper to color priorities — warna diambil dari master, fallback ke peta lama
 

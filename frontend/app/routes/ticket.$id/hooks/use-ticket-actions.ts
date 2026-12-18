@@ -540,6 +540,29 @@ export function useTicketActions({
     }
   };
 
+  const resetAndOpenResolveDialog = () => {
+    dialogSavedRef.current = false;
+    setResolutionError("");
+    setResolutionSummary("");
+    setResolutionImage(null);
+    setResolveCategory("");
+    setResolveCategoryError("");
+    setResolveDate(
+      isCocTicket(ticket)
+        ? toDatetimeLocalString(new Date())
+        : getInitialWorkingDateTime(new Date(), holidays)
+    );
+    setShowResolveDialog(true);
+  };
+
+  const handleResolveDialogChange = (open: boolean) => {
+    setShowResolveDialog(open);
+    if (!open) {
+      if (!dialogSavedRef.current) setStatus(ticket.status);
+      dialogSavedRef.current = false;
+    }
+  };
+
   const handleStatusChange = (newStatus: string) => {
     // Guard: Radix Select kadang emit onValueChange dgn value kosong saat
     // re-render/reset — jangan dianggap perubahan status (mencegah dialog reason liar).
@@ -556,8 +579,7 @@ export function useTicketActions({
       !ticket?.resolutionSummary;
 
     if (isResolvingWithoutSummary) {
-      setResolveCategory("");
-      setShowResolveDialog(true);
+      resetAndOpenResolveDialog();
       return;
     }
 
@@ -628,35 +650,35 @@ export function useTicketActions({
   // ─────────────────────────────────────────────
 
   const handleOpenResolveDialog = () => {
-    if (ticket?.assignedTo && ticket.assignedTo !== currentUser?.name) {
-      toast({
-        title: "Wait a moment",
-        description: "Only the assigned staff can resolve this ticket.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!ticket?.assignedTo) {
-      toast({
-        title: "Assignment Required",
-        description: "Please assign this ticket to yourself before resolving it.",
-        variant: "destructive",
-      });
-      setStatus(ticket.status);
-      return;
+    if (currentUser?.role === "Management") return;
+
+    const isOwner = currentUser
+      ? ticket?.assignedToId
+        ? String(ticket.assignedToId) === String(currentUser.id)
+        : Boolean(ticket?.assignedTo) && ticket.assignedTo === currentUser.name
+      : false;
+
+    if (!isAdmin) {
+      if ((ticket?.assignedTo || ticket?.assignedToId) && !isOwner) {
+        toast({
+          title: "Wait a moment",
+          description: "Only the assigned staff or an Administrator can resolve this ticket.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (!ticket?.assignedTo && !ticket?.assignedToId) {
+        toast({
+          title: "Assignment Required",
+          description: "Please assign this ticket to yourself before resolving it.",
+          variant: "destructive",
+        });
+        setStatus(ticket.status);
+        return;
+      }
     }
 
-    setResolutionError("");
-    setResolutionSummary("");
-    setResolutionImage(null);
-    setResolveCategory("");
-    setResolveCategoryError("");
-    setResolveDate(
-      isCocTicket(ticket)
-        ? toDatetimeLocalString(new Date())
-        : getInitialWorkingDateTime(new Date(), holidays)
-    );
-    setShowResolveDialog(true);
+    resetAndOpenResolveDialog();
   };
 
   const handleSubmitResolution = async () => {
@@ -688,17 +710,22 @@ export function useTicketActions({
       );
 
       if (updated) {
-        // Update category if changed
+        // Update category if changed (sertakan reason agar Admin override tidak ditolak backend)
         let final = updated;
         if (resolveCategory && resolveCategory !== updated.category) {
-          const catUpdated = await updateTicket(String(ticket.id), { category: resolveCategory });
+          const catUpdated = await updateTicket(String(ticket.id), {
+            category: resolveCategory,
+            reason: resolutionSummary.trim(),
+          });
           if (catUpdated) final = catUpdated;
         }
 
+        dialogSavedRef.current = true;
         setTicket(final);
         setStatus(final.status);
         setCategory(final.category);
         setOutput(final.output || "");
+        setAssignedTo(final.assignedTo || "");
         setShowResolveDialog(false);
         setResolutionSummary("");
         setResolutionImage(null);
@@ -923,6 +950,7 @@ export function useTicketActions({
     handleClearNoteImage,
     resolutionSummary, setResolutionSummary,
     showResolveDialog, setShowResolveDialog,
+    handleResolveDialogChange,
     resolutionError,
     resolveDate, setResolveDate,
     resolutionImage, setResolutionImage,

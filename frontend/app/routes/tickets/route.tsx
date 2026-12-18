@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   useSearchParams,
   useNavigate,
@@ -41,6 +42,34 @@ import { runWithAuth } from "~/services/session.service";
 import { sortStatusesByWorkflow, getStatusWorkflowRank, canTakeTicket, inferFilterGroup, filterCategoriesForTeam } from "~/utils/ticket-ui";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
 import styles from "./style.module.css";
+
+type FilterDropdownKey =
+  | "topDate"
+  | "filterAssignee"
+  | "filterPriority"
+  | "filterCategory"
+  | "filterOutput"
+  | "assignee"
+  | "priority"
+  | "category"
+  | "output"
+  | "created";
+
+const HEADER_DROPDOWNS = new Set<FilterDropdownKey>([
+  "assignee",
+  "priority",
+  "category",
+  "output",
+  "created",
+]);
+
+interface FloatingPopoverBox {
+  top?: number;
+  bottom?: number;
+  left: number;
+  maxHeight: number;
+  maxWidth: number;
+}
 
 export async function loader({ request }: Route.LoaderArgs) {
   return runWithAuth(request, async (session) => {
@@ -336,13 +365,117 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
   const isAdministrator = session?.userRole === 'Administrator' || session?.userRole?.toLowerCase() === 'administrator';
 
-  // In-header filter popover state
-  const [activeHeaderDropdown, setActiveHeaderDropdown] = useState<string | null>(null);
+  // In-header & quick filter popover state (rendered via portal to prevent table/container clipping)
+  const [activeHeaderDropdown, setActiveHeaderDropdown] = useState<FilterDropdownKey | null>(null);
   const [assigneeSearch, setAssigneeSearch] = useState("");
   const [categorySearch, setCategorySearch] = useState("");
   const [outputSearch, setOutputSearch] = useState("");
   const tableRef = useRef<HTMLDivElement>(null);
+  const tableWrapperRef = useRef<HTMLDivElement>(null);
   const filterBarRef = useRef<HTMLDivElement>(null);
+  const dropdownTriggerRefs = useRef<Partial<Record<FilterDropdownKey, HTMLButtonElement | null>>>({});
+  const floatingPopoverRef = useRef<HTMLDivElement>(null);
+  const [floatingBox, setFloatingBox] = useState<FloatingPopoverBox | null>(null);
+
+  const updateFloatingPosition = useCallback(() => {
+    if (typeof window === "undefined" || !activeHeaderDropdown) return;
+    const trigger = dropdownTriggerRefs.current[activeHeaderDropdown];
+    if (!trigger) return;
+
+    const rect = trigger.getBoundingClientRect();
+
+    // Tutup popover header tabel jika kolom pengait tergulir keluar horizontal dari viewport tabel
+    if (HEADER_DROPDOWNS.has(activeHeaderDropdown) && tableWrapperRef.current) {
+      const wrapRect = tableWrapperRef.current.getBoundingClientRect();
+      if (rect.right <= wrapRect.left + 4 || rect.left >= wrapRect.right - 4) {
+        setActiveHeaderDropdown(null);
+        return;
+      }
+    }
+
+    const margin = 12;
+    const topSafeMargin = 72;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - margin);
+    const spaceAbove = Math.max(0, rect.top - gap - topSafeMargin);
+    const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const availableH = openAbove ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(150, Math.min(400, availableH));
+    const maxWidth = Math.max(190, vw - margin * 2);
+
+    const isDatePopover = activeHeaderDropdown === "created" || activeHeaderDropdown === "topDate";
+    const alignRight =
+      activeHeaderDropdown === "topDate" ||
+      activeHeaderDropdown === "created" ||
+      activeHeaderDropdown === "category" ||
+      activeHeaderDropdown === "output" ||
+      activeHeaderDropdown === "filterCategory" ||
+      activeHeaderDropdown === "filterOutput";
+
+    const popW = floatingPopoverRef.current?.offsetWidth || (isDatePopover ? 224 : 220);
+    const effectiveWidth = Math.min(popW, maxWidth);
+    const rawLeft = alignRight ? rect.right - effectiveWidth : rect.left;
+    const left = Math.max(margin, Math.min(rawLeft, vw - effectiveWidth - margin));
+
+    setFloatingBox({
+      ...(openAbove ? { bottom: vh - rect.top + gap } : { top: rect.bottom + gap }),
+      left,
+      maxHeight,
+      maxWidth,
+    });
+  }, [activeHeaderDropdown]);
+
+  useLayoutEffect(() => {
+    if (!activeHeaderDropdown) {
+      setFloatingBox(null);
+      return;
+    }
+    updateFloatingPosition();
+  }, [activeHeaderDropdown, updateFloatingPosition]);
+
+  useEffect(() => {
+    if (!activeHeaderDropdown) return;
+    const handleReposition = (e: Event) => {
+      if (
+        e.type === "scroll" &&
+        floatingPopoverRef.current &&
+        e.target instanceof Node &&
+        floatingPopoverRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      updateFloatingPosition();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveHeaderDropdown(null);
+    };
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, true);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, true);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [activeHeaderDropdown, updateFloatingPosition]);
+
+  const floatingPopoverStyle: React.CSSProperties = floatingBox
+    ? {
+        position: "fixed",
+        top: floatingBox.top,
+        bottom: floatingBox.bottom,
+        left: floatingBox.left,
+        maxHeight: `${floatingBox.maxHeight}px`,
+        maxWidth: `${floatingBox.maxWidth}px`,
+      }
+    : {
+        position: "fixed",
+        top: -9999,
+        left: -9999,
+        visibility: "hidden",
+      };
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -629,6 +762,8 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
   const renderDateFilterPopover = (pos: "top" | "table") => (
     <div
+      ref={floatingPopoverRef}
+      style={floatingPopoverStyle}
       className={pos === "top" ? styles.dateFilterPopoverTop : styles.dateFilterPopoverTable}
       onClick={(e) => e.stopPropagation()}
     >
@@ -946,168 +1081,218 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
   const renderAssigneePopover = (alignRight: boolean = false) => (
     <div
+      ref={floatingPopoverRef}
+      style={floatingPopoverStyle}
       className={`${styles.columnFilterPopover} ${alignRight ? styles.columnFilterPopoverRight : ""}`}
       onClick={(e) => e.stopPropagation()}
     >
       {agents.length > 6 && (
-        <input
-          type="text"
-          placeholder="Filter assignee..."
-          className={styles.columnFilterSearch}
-          value={assigneeSearch}
-          onChange={(e) => setAssigneeSearch(e.target.value)}
-          onClick={(e) => e.stopPropagation()}
-        />
+        <div className={styles.columnFilterSearchWrap}>
+          <input
+            type="text"
+            placeholder="Filter assignee..."
+            className={styles.columnFilterSearch}
+            value={assigneeSearch}
+            onChange={(e) => setAssigneeSearch(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
-      <div
-        className={`${styles.columnFilterItem} ${currentAssignedToList.length === 0 ? styles.columnFilterItemActive : ""}`}
-        onClick={() => handleFilterChange("assignedTo", "all")}
-      >
-        <span>All Assignees</span>
-        {currentAssignedToList.length === 0 && <Check size={14} />}
+      <div className={styles.columnFilterScrollList}>
+        <div
+          className={`${styles.columnFilterItem} ${currentAssignedToList.length === 0 ? styles.columnFilterItemActive : ""}`}
+          onClick={() => handleFilterChange("assignedTo", "all")}
+        >
+          <span>All Assignees</span>
+          {currentAssignedToList.length === 0 && <Check size={14} />}
+        </div>
+        <div
+          className={`${styles.columnFilterItem} ${currentAssignedToList.includes("unassigned") ? styles.columnFilterItemActive : ""}`}
+          onClick={() => toggleFilterValue("assignedTo", "unassigned")}
+        >
+          <span>Unassigned</span>
+          {currentAssignedToList.includes("unassigned") && <Check size={14} />}
+        </div>
+        <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0", flexShrink: 0 }} />
+        {filteredAgents.map((agent) => {
+          const isSelected = currentAssignedToList.some(v => v === String(agent.id) || v.toLowerCase() === agent.name.toLowerCase());
+          return (
+            <div
+              key={agent.id}
+              className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
+              onClick={() => toggleFilterValue("assignedTo", String(agent.id))}
+            >
+              <span>{agent.name}</span>
+              {isSelected && <Check size={14} />}
+            </div>
+          );
+        })}
       </div>
-      <div
-        className={`${styles.columnFilterItem} ${currentAssignedToList.includes("unassigned") ? styles.columnFilterItemActive : ""}`}
-        onClick={() => toggleFilterValue("assignedTo", "unassigned")}
-      >
-        <span>Unassigned</span>
-        {currentAssignedToList.includes("unassigned") && <Check size={14} />}
-      </div>
-      <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0" }} />
-      {filteredAgents.map((agent) => {
-        const isSelected = currentAssignedToList.some(v => v === String(agent.id) || v.toLowerCase() === agent.name.toLowerCase());
-        return (
-          <div
-            key={agent.id}
-            className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
-            onClick={() => toggleFilterValue("assignedTo", String(agent.id))}
-          >
-            <span>{agent.name}</span>
-            {isSelected && <Check size={14} />}
-          </div>
-        );
-      })}
     </div>
   );
 
   const renderPriorityPopover = (alignRight: boolean = false) => (
     <div
+      ref={floatingPopoverRef}
+      style={floatingPopoverStyle}
       className={`${styles.columnFilterPopover} ${alignRight ? styles.columnFilterPopoverRight : ""}`}
       onClick={(e) => e.stopPropagation()}
     >
-      <div
-        className={`${styles.columnFilterItem} ${currentPriorityList.length === 0 ? styles.columnFilterItemActive : ""}`}
-        onClick={() => handleFilterChange("priority", "all")}
-      >
-        <span>All Priorities</span>
-        {currentPriorityList.length === 0 && <Check size={14} />}
-      </div>
-      <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0" }} />
-      {priorities.map((p) => {
-        const isSelected = currentPriorityList.some(v => v.toLowerCase() === p.name.toLowerCase());
-        return (
-          <div
-            key={p.id}
-            className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
-            onClick={() => toggleFilterValue("priority", p.name)}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <div style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: p.color || "#9ca3af" }} />
-              <span>{p.name}</span>
+      <div className={styles.columnFilterScrollList}>
+        <div
+          className={`${styles.columnFilterItem} ${currentPriorityList.length === 0 ? styles.columnFilterItemActive : ""}`}
+          onClick={() => handleFilterChange("priority", "all")}
+        >
+          <span>All Priorities</span>
+          {currentPriorityList.length === 0 && <Check size={14} />}
+        </div>
+        <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0", flexShrink: 0 }} />
+        {priorities.map((p) => {
+          const isSelected = currentPriorityList.some(v => v.toLowerCase() === p.name.toLowerCase());
+          return (
+            <div
+              key={p.id}
+              className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
+              onClick={() => toggleFilterValue("priority", p.name)}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: p.color || "#9ca3af" }} />
+                <span>{p.name}</span>
+              </div>
+              {isSelected && <Check size={14} />}
             </div>
-            {isSelected && <Check size={14} />}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 
   const renderCategoryPopover = (alignRight: boolean = false) => (
     <div
+      ref={floatingPopoverRef}
+      style={floatingPopoverStyle}
       className={`${styles.columnFilterPopover} ${alignRight ? styles.columnFilterPopoverRight : ""}`}
       onClick={(e) => e.stopPropagation()}
     >
       {categories.length > 6 && (
-        <input
-          type="text"
-          placeholder="Filter category..."
-          className={styles.columnFilterSearch}
-          value={categorySearch}
-          onChange={(e) => setCategorySearch(e.target.value)}
-          onClick={(e) => e.stopPropagation()}
-        />
+        <div className={styles.columnFilterSearchWrap}>
+          <input
+            type="text"
+            placeholder="Filter category..."
+            className={styles.columnFilterSearch}
+            value={categorySearch}
+            onChange={(e) => setCategorySearch(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
-      <div
-        className={`${styles.columnFilterItem} ${currentCategoryList.length === 0 ? styles.columnFilterItemActive : ""}`}
-        onClick={() => handleFilterChange("category", "all")}
-      >
-        <span>All Categories</span>
-        {currentCategoryList.length === 0 && <Check size={14} />}
+      <div className={styles.columnFilterScrollList}>
+        <div
+          className={`${styles.columnFilterItem} ${currentCategoryList.length === 0 ? styles.columnFilterItemActive : ""}`}
+          onClick={() => handleFilterChange("category", "all")}
+        >
+          <span>All Categories</span>
+          {currentCategoryList.length === 0 && <Check size={14} />}
+        </div>
+        <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0", flexShrink: 0 }} />
+        {filteredCategories.map((c) => {
+          const isSelected = currentCategoryList.some(v => v.toLowerCase() === c.name.toLowerCase());
+          return (
+            <div
+              key={c.id}
+              className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
+              onClick={() => toggleFilterValue("category", c.name)}
+            >
+              <span>{c.name}</span>
+              {isSelected && <Check size={14} />}
+            </div>
+          );
+        })}
       </div>
-      <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0" }} />
-      {filteredCategories.map((c) => {
-        const isSelected = currentCategoryList.some(v => v.toLowerCase() === c.name.toLowerCase());
-        return (
-          <div
-            key={c.id}
-            className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
-            onClick={() => toggleFilterValue("category", c.name)}
-          >
-            <span>{c.name}</span>
-            {isSelected && <Check size={14} />}
-          </div>
-        );
-      })}
     </div>
   );
 
   const renderOutputPopover = (alignRight: boolean = false) => (
     <div
+      ref={floatingPopoverRef}
+      style={floatingPopoverStyle}
       className={`${styles.columnFilterPopover} ${alignRight ? styles.columnFilterPopoverRight : ""}`}
       onClick={(e) => e.stopPropagation()}
     >
       {outputs.length > 6 && (
-        <input
-          type="text"
-          placeholder="Filter output..."
-          className={styles.columnFilterSearch}
-          value={outputSearch}
-          onChange={(e) => setOutputSearch(e.target.value)}
-          onClick={(e) => e.stopPropagation()}
-        />
+        <div className={styles.columnFilterSearchWrap}>
+          <input
+            type="text"
+            placeholder="Filter output..."
+            className={styles.columnFilterSearch}
+            value={outputSearch}
+            onChange={(e) => setOutputSearch(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
-      <div
-        className={`${styles.columnFilterItem} ${currentOutputList.length === 0 ? styles.columnFilterItemActive : ""}`}
-        onClick={() => handleFilterChange("output", "all")}
-      >
-        <span>All Outputs</span>
-        {currentOutputList.length === 0 && <Check size={14} />}
+      <div className={styles.columnFilterScrollList}>
+        <div
+          className={`${styles.columnFilterItem} ${currentOutputList.length === 0 ? styles.columnFilterItemActive : ""}`}
+          onClick={() => handleFilterChange("output", "all")}
+        >
+          <span>All Outputs</span>
+          {currentOutputList.length === 0 && <Check size={14} />}
+        </div>
+        <div
+          className={`${styles.columnFilterItem} ${currentOutputList.some(v => v.toLowerCase() === "none") ? styles.columnFilterItemActive : ""}`}
+          onClick={() => toggleFilterValue("output", "none")}
+        >
+          <span>No Output</span>
+          {currentOutputList.some(v => v.toLowerCase() === "none") && <Check size={14} />}
+        </div>
+        {filteredOutputs.length > 0 && (
+          <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0", flexShrink: 0 }} />
+        )}
+        {filteredOutputs.map((o) => {
+          const isSelected = currentOutputList.some(v => v.toLowerCase() === o.name.toLowerCase());
+          return (
+            <div
+              key={o.id}
+              className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
+              onClick={() => toggleFilterValue("output", o.name)}
+            >
+              <span>{o.name}</span>
+              {isSelected && <Check size={14} />}
+            </div>
+          );
+        })}
       </div>
-      <div
-        className={`${styles.columnFilterItem} ${currentOutputList.some(v => v.toLowerCase() === "none") ? styles.columnFilterItemActive : ""}`}
-        onClick={() => toggleFilterValue("output", "none")}
-      >
-        <span>No Output</span>
-        {currentOutputList.some(v => v.toLowerCase() === "none") && <Check size={14} />}
-      </div>
-      {filteredOutputs.length > 0 && (
-        <div style={{ height: 1, background: "rgba(255,255,255,0.1)", margin: "3px 0" }} />
-      )}
-      {filteredOutputs.map((o) => {
-        const isSelected = currentOutputList.some(v => v.toLowerCase() === o.name.toLowerCase());
-        return (
-          <div
-            key={o.id}
-            className={`${styles.columnFilterItem} ${isSelected ? styles.columnFilterItemActive : ""}`}
-            onClick={() => toggleFilterValue("output", o.name)}
-          >
-            <span>{o.name}</span>
-            {isSelected && <Check size={14} />}
-          </div>
-        );
-      })}
     </div>
   );
+
+  const renderActiveDropdownContent = () => {
+    switch (activeHeaderDropdown) {
+      case "topDate":
+        return renderDateFilterPopover("top");
+      case "created":
+        return renderDateFilterPopover("table");
+      case "filterAssignee":
+      case "assignee":
+        return renderAssigneePopover(false);
+      case "filterPriority":
+      case "priority":
+        return renderPriorityPopover(false);
+      case "filterCategory":
+      case "category":
+        return renderCategoryPopover(true);
+      case "filterOutput":
+      case "output":
+        return renderOutputPopover(true);
+      default:
+        return null;
+    }
+  };
+
+  const activeDropdownPortal =
+    typeof document !== "undefined" && activeHeaderDropdown
+      ? createPortal(renderActiveDropdownContent(), document.body)
+      : null;
 
   return (
     <div className={styles.container}>
@@ -1173,6 +1358,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
             <div className={styles.dateFilterContainerTop}>
               <button
+                ref={(el) => { dropdownTriggerRefs.current.topDate = el; }}
                 type="button"
                 className={`${styles.dateFilterBtnTop} ${(currentStartDate || currentEndDate) ? styles.dateFilterBtnTopActive : ""}`}
                 onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "topDate" ? null : "topDate")}
@@ -1204,8 +1390,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                   <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "topDate" ? "rotate(180deg)" : "none" }} />
                 )}
               </button>
-
-              {activeHeaderDropdown === "topDate" && renderDateFilterPopover("top")}
             </div>
           </div>
 
@@ -1271,6 +1455,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
           <div className={styles.secondaryFilterRow}>
             <div className={styles.filterItem}>
               <button
+                ref={(el) => { dropdownTriggerRefs.current.filterAssignee = el; }}
                 type="button"
                 className={`${styles.filterDropdownBtn} ${currentAssignedTo ? styles.filterDropdownBtnActive : ""}`}
                 onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "filterAssignee" ? null : "filterAssignee")}
@@ -1278,11 +1463,11 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <span>Assignee {currentAssignedTo ? `(${currentAssignedToList.length})` : ""}</span>
                 <ChevronDown size={13} style={{ transform: activeHeaderDropdown === "filterAssignee" ? "rotate(180deg)" : "none" }} />
               </button>
-              {activeHeaderDropdown === "filterAssignee" && renderAssigneePopover()}
             </div>
 
             <div className={styles.filterItem}>
               <button
+                ref={(el) => { dropdownTriggerRefs.current.filterPriority = el; }}
                 type="button"
                 className={`${styles.filterDropdownBtn} ${currentPriority ? styles.filterDropdownBtnActive : ""}`}
                 onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "filterPriority" ? null : "filterPriority")}
@@ -1290,11 +1475,11 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <span>Priority {currentPriority ? `(${currentPriorityList.length})` : ""}</span>
                 <ChevronDown size={13} style={{ transform: activeHeaderDropdown === "filterPriority" ? "rotate(180deg)" : "none" }} />
               </button>
-              {activeHeaderDropdown === "filterPriority" && renderPriorityPopover()}
             </div>
 
             <div className={styles.filterItem}>
               <button
+                ref={(el) => { dropdownTriggerRefs.current.filterCategory = el; }}
                 type="button"
                 className={`${styles.filterDropdownBtn} ${currentCategory ? styles.filterDropdownBtnActive : ""}`}
                 onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "filterCategory" ? null : "filterCategory")}
@@ -1302,11 +1487,11 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <span>Category {currentCategory ? `(${currentCategoryList.length})` : ""}</span>
                 <ChevronDown size={13} style={{ transform: activeHeaderDropdown === "filterCategory" ? "rotate(180deg)" : "none" }} />
               </button>
-              {activeHeaderDropdown === "filterCategory" && renderCategoryPopover(true)}
             </div>
 
             <div className={styles.filterItem}>
               <button
+                ref={(el) => { dropdownTriggerRefs.current.filterOutput = el; }}
                 type="button"
                 className={`${styles.filterDropdownBtn} ${currentOutput ? styles.filterDropdownBtnActive : ""}`}
                 onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "filterOutput" ? null : "filterOutput")}
@@ -1314,7 +1499,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <span>Output {currentOutput ? `(${currentOutputList.length})` : ""}</span>
                 <ChevronDown size={13} style={{ transform: activeHeaderDropdown === "filterOutput" ? "rotate(180deg)" : "none" }} />
               </button>
-              {activeHeaderDropdown === "filterOutput" && renderOutputPopover(true)}
             </div>
           </div>
 
@@ -1392,7 +1576,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
 
       {/* 4. Table with In-Header Column Filter Popovers */}
       <div className={`${styles.tableContainer} ${isFetchingTickets ? styles.tableLoading : ""}`} ref={tableRef}>
-        <div className={styles.tableWrapper}>
+        <div className={styles.tableWrapper} ref={tableWrapperRef}>
           <table className={styles.table}>
             <thead>
               <tr>
@@ -1403,6 +1587,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <th style={{ width: '160px' }}>
                   <div className={styles.thFilterContainer}>
                     <button
+                      ref={(el) => { dropdownTriggerRefs.current.assignee = el; }}
                       type="button"
                       className={`${styles.thFilterButton} ${currentAssignedTo ? styles.thFilterButtonActive : ""}`}
                       onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "assignee" ? null : "assignee")}
@@ -1413,8 +1598,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                       </span>
                       <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "assignee" ? "rotate(180deg)" : "none" }} />
                     </button>
-
-                    {activeHeaderDropdown === "assignee" && renderAssigneePopover()}
                   </div>
                 </th>
 
@@ -1424,6 +1607,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <th style={{ width: '120px' }}>
                   <div className={styles.thFilterContainer}>
                     <button
+                      ref={(el) => { dropdownTriggerRefs.current.priority = el; }}
                       type="button"
                       className={`${styles.thFilterButton} ${currentPriority ? styles.thFilterButtonActive : ""}`}
                       onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "priority" ? null : "priority")}
@@ -1434,8 +1618,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                       </span>
                       <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "priority" ? "rotate(180deg)" : "none" }} />
                     </button>
-
-                    {activeHeaderDropdown === "priority" && renderPriorityPopover()}
                   </div>
                 </th>
 
@@ -1446,6 +1628,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <th style={{ width: '140px' }}>
                   <div className={styles.thFilterContainer}>
                     <button
+                      ref={(el) => { dropdownTriggerRefs.current.category = el; }}
                       type="button"
                       className={`${styles.thFilterButton} ${currentCategory ? styles.thFilterButtonActive : ""}`}
                       onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "category" ? null : "category")}
@@ -1456,8 +1639,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                       </span>
                       <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "category" ? "rotate(180deg)" : "none" }} />
                     </button>
-
-                    {activeHeaderDropdown === "category" && renderCategoryPopover(true)}
                   </div>
                 </th>
 
@@ -1465,6 +1646,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <th style={{ width: '135px' }}>
                   <div className={styles.thFilterContainer}>
                     <button
+                      ref={(el) => { dropdownTriggerRefs.current.output = el; }}
                       type="button"
                       className={`${styles.thFilterButton} ${currentOutput ? styles.thFilterButtonActive : ""}`}
                       onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "output" ? null : "output")}
@@ -1475,8 +1657,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                       </span>
                       <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "output" ? "rotate(180deg)" : "none" }} />
                     </button>
-
-                    {activeHeaderDropdown === "output" && renderOutputPopover(true)}
                   </div>
                 </th>
 
@@ -1484,6 +1664,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                 <th style={{ width: '140px' }}>
                   <div className={styles.thFilterContainer}>
                     <button
+                      ref={(el) => { dropdownTriggerRefs.current.created = el; }}
                       type="button"
                       className={`${styles.thFilterButton} ${(currentStartDate || currentEndDate) ? styles.thFilterButtonActive : ""}`}
                       onClick={() => setActiveHeaderDropdown(activeHeaderDropdown === "created" ? null : "created")}
@@ -1494,8 +1675,6 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
                       </span>
                       <ChevronDown size={14} className={styles.thChevron} style={{ transform: activeHeaderDropdown === "created" ? "rotate(180deg)" : "none" }} />
                     </button>
-
-                    {activeHeaderDropdown === "created" && renderDateFilterPopover("table")}
                   </div>
                 </th>
                 {isAdministrator && <th style={{ width: '60px', textAlign: 'center' }}>Aksi</th>}
@@ -1700,6 +1879,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
           onPageChange={(p) => handleFilterChange("page", p.toString())}
         />
       </div>
+      {activeDropdownPortal}
     </div>
   );
 }

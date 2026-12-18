@@ -510,24 +510,28 @@ export function TicketActionsPanel({
           </div>
 
           {/* Action Buttons */}
-          {!isManagement && (
-            <>
+          {!isManagement && (() => {
+            const isOwnerForResolve =
+              isTicketOwner ||
+              Boolean(ticket?.assignedTo && ticket.assignedTo === currentUser?.name);
+            const canResolveViaButton =
+              !isResolved &&
+              (isAdministrator ||
+                (Boolean(ticket?.assignedTo || ticket?.assignedToId) && isOwnerForResolve));
+
+            return (
               <Button
                 type="button"
                 onClick={onOpenResolveDialog}
                 variant="default"
                 className={styles.resolveButton}
-                disabled={
-                  !ticket?.assignedTo ||
-                  ticket?.assignedTo !== currentUser?.name ||
-                  isResolved
-                }
+                disabled={!canResolveViaButton}
               >
                 <CheckCircle />
                 {isResolved ? "Ticket Resolved" : "Mark as Resolved"}
               </Button>
-            </>
-          )}
+            );
+          })()}
         </form>
       </div>
     </div>
