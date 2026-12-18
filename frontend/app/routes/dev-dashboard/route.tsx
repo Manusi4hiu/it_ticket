@@ -14,6 +14,7 @@ import {
   Cpu,
   Database,
   Search,
+  X,
   ChevronRight,
   MessageSquare,
   AlertTriangle,
@@ -51,7 +52,8 @@ import {
   type Ticket,
   type Agent
 } from "~/services/ticket.service";
-import { settingsApi } from "~/services/settings.service";
+import { settingsApi, type Team, type Category } from "~/services/settings.service";
+import { filterCategoriesForTeam } from "~/utils/ticket-ui";
 import { ReasonDialog } from "~/routes/ticket.$id/components/ReasonDialog";
 import { TransferDialog } from "~/routes/ticket.$id/components/TransferDialog";
 import { PriorityChangeDialog } from "~/routes/ticket.$id/components/PriorityChangeDialog";
@@ -96,14 +98,18 @@ export async function loader({ request }: Route.LoaderArgs) {
     throw redirect("/forbidden");
   }
 
-  const [ticketsRes, agents, statusesRes, categoriesRes, prioritiesRes, holidaysRes] = await Promise.all([
+  const [ticketsRes, agents, statusesRes, categoriesRes, prioritiesRes, holidaysRes, teamsRes] = await Promise.all([
     getTickets({ category: "Development", per_page: 150 }), // Only show Development-scoped tracking tasks
     getAgents(),
     settingsApi.getStatuses(),
     settingsApi.getCategories(),
     settingsApi.getPriorities(),
     settingsApi.getHolidays(),
+    settingsApi.getTeams(),
   ]);
+
+  const allTeams = ((teamsRes as any)?.data?.data || []) as Team[];
+  const itTeam = allTeams.find((t) => t.code === "IT");
 
   return {
     session,
@@ -111,7 +117,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     agents,
     statuses: (statusesRes.data?.data || []).filter((s: any) => s.showOnDevboard)
       .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0)),
-    categories: categoriesRes.data?.data || [],
+    categories: filterCategoriesForTeam((categoriesRes.data?.data || []) as Category[], itTeam?.id),
     priorities: (prioritiesRes.data?.data || []).filter((p: any) => p.isActive !== false),
     holidays: holidaysRes.data?.data || [],
   };
@@ -437,13 +443,22 @@ export default function DevDashboard() {
   // Filter tickets by search query
   const filteredTickets = useMemo(() => {
     if (!searchQuery.trim()) return tickets;
-    const q = searchQuery.toLowerCase();
-    return tickets.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        (t.ticketCode && t.ticketCode.toLowerCase().includes(q)) ||
-        t.submitterName.toLowerCase().includes(q)
+    const tokens = searchQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .map((tok) => tok.replace(/^#+/, ""))
+      .filter(Boolean);
+    return tickets.filter((t) =>
+      tokens.every(
+        (q) =>
+          (t.title || "").toLowerCase().includes(q) ||
+          (t.description || "").toLowerCase().includes(q) ||
+          (t.ticketCode ? t.ticketCode.toLowerCase().includes(q) : false) ||
+          (t.submitterName || "").toLowerCase().includes(q) ||
+          (t.category || "").toLowerCase().includes(q) ||
+          (t.assignedTo || "").toLowerCase().includes(q) ||
+          (t.submitterDepartment || "").toLowerCase().includes(q)
+      )
     );
   }, [tickets, searchQuery]);
 
@@ -497,7 +512,7 @@ export default function DevDashboard() {
     }
   };
 
-  const handleResolveDirect = async (ticketId: number, summary: string, date: string, image: File | null) => {
+  const handleResolveDirect = async (ticketId: number, summary: string, date: string, image: File | null, nextCategory?: string) => {
     const originalTicket = tickets.find((t) => t.id === ticketId);
     if (!originalTicket) return;
 
@@ -508,7 +523,12 @@ export default function DevDashboard() {
     try {
       const updated = await updateTicketStatus(ticketId.toString(), "Resolved", summary, new Date(date).toISOString(), image || undefined);
       if (updated) {
-        setTickets((prev) => prev.map((t) => (t.id === ticketId ? updated : t)));
+        let finalTicket = updated;
+        if (nextCategory && nextCategory !== updated.category) {
+          const catUpdated = await updateTicket(ticketId.toString(), { category: nextCategory });
+          if (catUpdated) finalTicket = catUpdated;
+        }
+        setTickets((prev) => prev.map((t) => (t.id === ticketId ? finalTicket : t)));
       } else {
         setTickets((prev) => prev.map((t) => (t.id === ticketId ? originalTicket : t)));
       }
@@ -628,10 +648,11 @@ export default function DevDashboard() {
       return;
     }
     setResolutionError("");
-    await handleResolveDirect(pendingStatusUpdate.ticketId, resolutionSummary, resolveDate, resolutionImage);
+    await handleResolveDirect(pendingStatusUpdate.ticketId, resolutionSummary, resolveDate, resolutionImage, resolveCategory);
     setShowResolveDialog(false);
     setResolutionSummary("");
     setResolutionImage(null);
+    setResolveCategory("");
     setPendingStatusUpdate(null);
   };
 
@@ -742,11 +763,28 @@ export default function DevDashboard() {
           <Search size={16} className={styles.searchIcon} />
           <input
             type="text"
-            placeholder="Search dev backlog (e.g. task name, ID)..."
+            placeholder="Search dev backlog (task, code, assignee, submitter)..."
             className={styles.searchInput}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                setSearchQuery("");
+              }
+            }}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              className={styles.searchClearBtn}
+              onClick={() => setSearchQuery("")}
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <X size={15} />
+            </button>
+          )}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {isAdministrator && (

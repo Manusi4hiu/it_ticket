@@ -34,6 +34,7 @@ import { createTicket } from "~/services/ticket.service";
 import { settingsApi, type Category, type Output, type Priority, type Department, type Team } from "~/services/settings.service";
 import { runWithUserSession } from "~/services/session.service";
 import { compressImage } from "~/utils/image-compression";
+import { filterCategoriesForTeam } from "~/utils/ticket-ui";
 
 const submitBase = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -82,7 +83,7 @@ export async function loader({ request }: Route.LoaderArgs) {
         isAuthenticated: Boolean(session),
         homePath: session ? "/dashboard" : "/",
         teamCode,
-        categories: ((categoriesRes.data?.data || []) as Category[]).filter(c => c.isActive && (!c.teamId || String(c.teamId) === String(team.id))),
+        categories: filterCategoriesForTeam((categoriesRes.data?.data || []) as Category[], team.id),
         outputs: ((outputsRes.data?.data || []) as Output[]).filter(o => o.isActive && (!o.teamId || String(o.teamId) === String(team.id))),
         priorities: (prioritiesRes.data?.data || []) as Priority[],
         departments: (departmentsRes.data?.data || []) as Department[],

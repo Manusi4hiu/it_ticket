@@ -83,59 +83,38 @@ class MasterDataService:
 
 
     @staticmethod
-
     def create_category(data):
-
-        if not data.get('name'):
-
+        name = str(data.get('name') or '').strip()
+        if not name:
             return None, 'Name is required'
 
-        
-
-        if Category.query.filter_by(name=data['name']).first():
-
+        if Category.query.filter(db.func.lower(Category.name) == name.lower()).first():
             return None, 'Category already exists'
 
-            
-
         category = Category(
-
-            name=data['name'],
-
+            name=name,
             description=data.get('description'),
             is_active=data.get('isActive', True),
             team_id=data.get('teamId') or None
         )
-
         db.session.add(category)
-
         db.session.commit()
-
         return category, None
 
-    
-
     @staticmethod
-
     def update_category(id, data):
-
         category = Category.query.get(id)
-
         if not category:
-
             return None, 'Category not found'
 
-        
-
         if 'name' in data:
-
-            existing = Category.query.filter_by(name=data['name']).first()
-
+            name = str(data.get('name') or '').strip()
+            if not name:
+                return None, 'Name is required'
+            existing = Category.query.filter(db.func.lower(Category.name) == name.lower()).first()
             if existing and existing.id != category.id:
-
                 return None, 'Category name already exists'
-
-            category.name = data['name']
+            category.name = name
 
             
 
@@ -179,59 +158,38 @@ class MasterDataService:
 
 
     @staticmethod
-
     def create_output(data):
-
-        if not data.get('name'):
-
+        name = str(data.get('name') or '').strip()
+        if not name:
             return None, 'Name is required'
 
-
-
-        if Output.query.filter_by(name=data['name']).first():
-
+        if Output.query.filter(db.func.lower(Output.name) == name.lower()).first():
             return None, 'Output already exists'
 
-
-
         output = Output(
-
-            name=data['name'],
-
+            name=name,
             description=data.get('description'),
             is_active=data.get('isActive', True),
             team_id=data.get('teamId') or None
         )
-
         db.session.add(output)
-
         db.session.commit()
-
         return output, None
 
-
-
     @staticmethod
-
     def update_output(id, data):
-
         output = Output.query.get(id)
-
         if not output:
-
             return None, 'Output not found'
 
-
-
         if 'name' in data:
-
-            existing = Output.query.filter_by(name=data['name']).first()
-
+            name = str(data.get('name') or '').strip()
+            if not name:
+                return None, 'Name is required'
+            existing = Output.query.filter(db.func.lower(Output.name) == name.lower()).first()
             if existing and existing.id != output.id:
-
                 return None, 'Output name already exists'
-
-            output.name = data['name']
+            output.name = name
 
 
 

@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, time, timedelta, timezone
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity, verify_jwt_in_request
@@ -24,6 +25,22 @@ def _clean_ticket_lookup_id(ticket_id):
     return str(ticket_id or '').strip().lstrip('#').strip()
 
 
+def _escape_like(value):
+    """Escape SQL LIKE wildcards so user search input is matched literally."""
+    return str(value).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def _sqlite_word_prefix(column, escaped_token):
+    """Approximate word-start prefix matching on SQLite without FTS/regex."""
+    return db.or_(
+        column.ilike(f'{escaped_token}%', escape='\\'),
+        column.ilike(f'% {escaped_token}%', escape='\\'),
+        column.ilike(f'%-{escaped_token}%', escape='\\'),
+        column.ilike(f'%/{escaped_token}%', escape='\\'),
+        column.ilike(f'%>' + escaped_token + '%', escape='\\'),
+    )
+
+
 def _is_system_note_content(content):
     """Check if note content is a system audit note visible in public ticket history."""
     if not content:
@@ -36,6 +53,7 @@ def _is_system_note_content(content):
         '<strong>ticket assigned to',
         '<strong>ticket resolved',
         '<strong>kategori diganti',
+        '<strong>output diganti',
         '<strong>status diganti',
         '<strong>assignee diganti',
         '<strong>prioritas diganti',
@@ -93,8 +111,9 @@ def get_tickets():
     exclude_status = request.args.get('exclude_status')
     priority = request.args.get('priority')
     category = request.args.get('category')
+    output_param = request.args.get('output')
     assigned_to = request.args.get('assignedTo')
-    search = request.args.get('search')
+    search = (request.args.get('search') or '').strip()
     is_resolved = request.args.get('is_resolved', type=lambda v: v.lower() == 'true')
     is_pending = request.args.get('is_pending', type=lambda v: v.lower() == 'true')
     start_date = request.args.get('start_date') or request.args.get('startDate')
@@ -180,6 +199,18 @@ def get_tickets():
             query = query.filter(db.func.lower(Ticket.category).in_(category_list))
     else:
         query = query.filter(Ticket.category != DEV_CATEGORY)
+    if output_param:
+        none_tokens = ('none', 'null', '__none__')
+        output_values = [o.strip() for o in output_param.split(',') if o.strip()]
+        has_none_output = any(o.lower() in none_tokens for o in output_values)
+        named_outputs = [o.lower() for o in output_values if o.lower() not in none_tokens]
+        out_conds = []
+        if has_none_output:
+            out_conds.append(db.or_(Ticket.output.is_(None), Ticket.output == ''))
+        if named_outputs:
+            out_conds.append(db.func.lower(Ticket.output).in_(named_outputs))
+        if out_conds:
+            query = query.filter(db.or_(*out_conds))
     if assigned_to:
         unassigned_tokens = ('unassigned', 'null', 'none')
         assigned_values = [a.strip() for a in assigned_to.split(',') if a.strip()]
@@ -207,20 +238,155 @@ def get_tickets():
 
         if conditions:
             query = query.filter(db.or_(*conditions))
+    search_rank = None
     if search:
-        # PostgreSQL Full-Text Search
-        # Convert "server down" -> "server & down:*"
-        search_query = ' & '.join(search.split()) + ':*'
-        query = query.filter(
-            db.or_(
-                Ticket.ticket_code.ilike(f"%{search}%"),
-                db.func.to_tsvector('english', 
-                    Ticket.title + ' ' + 
-                    Ticket.description + ' ' + 
-                    Ticket.submitter_name
-                ).match(search_query, postgresql_regconfig='english')
+        from app.models.user import User
+
+        # Partial & multi-token search across code, title, description, submitter,
+        # category, department, and assignee — with relevance ranking so exact code
+        # and title prefix matches always surface first (e.g. "Ed" -> "Edit...").
+        clean_raw = search.lstrip('#').strip()
+        raw_tokens = [t.lower() for t in re.findall(r'[a-zA-Z0-9]+', search)]
+        # Keep >=2-char tokens plus single-digit tokens paired with another token
+        # (e.g. "IT-0" -> ["it", "0"], "FIN-6" -> ["fin", "6"]).
+        _tokens = [
+            t for t in raw_tokens
+            if len(t) >= 2 or (t.isdigit() and len(raw_tokens) > 1)
+        ]
+
+        if not _tokens:
+            if clean_raw:
+                _esc_raw = _escape_like(clean_raw)
+                query = query.filter(
+                    db.or_(
+                        Ticket.ticket_code.ilike(f'%{_esc_raw}%', escape='\\'),
+                        Ticket.title.ilike(f'%{_esc_raw}%', escape='\\'),
+                        Ticket.submitter_name.ilike(f'%{_esc_raw}%', escape='\\'),
+                        Ticket.category.ilike(f'%{_esc_raw}%', escape='\\'),
+                        Ticket.output.ilike(f'%{_esc_raw}%', escape='\\'),
+                        Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_raw}%', escape='\\')),
+                    )
+                )
+        elif db.engine.dialect.name == 'postgresql':
+            _text_expr = (
+                db.func.coalesce(Ticket.title, '') + ' ' +
+                db.func.coalesce(Ticket.description, '') + ' ' +
+                db.func.coalesce(Ticket.submitter_name, '') + ' ' +
+                db.func.coalesce(Ticket.category, '') + ' ' +
+                db.func.coalesce(Ticket.output, '') + ' ' +
+                db.func.coalesce(Ticket.submitter_department, '')
             )
-        )
+            # Use to_tsquery() explicitly — .match() falls back to plainto_tsquery()
+            # which ignores the `:*` prefix operator.
+            _tsvector_en = db.func.to_tsvector('english', _text_expr)
+            # 'simple' retains stopwords ("it", "in", "on", "to") for short prefixes.
+            _tsvector_simple = db.func.to_tsvector('simple', _text_expr)
+            for _token in _tokens:
+                _esc_tok = _escape_like(_token)
+                _conds = [
+                    _tsvector_en.op('@@')(db.func.to_tsquery('english', f'{_token}:*')),
+                    _tsvector_simple.op('@@')(db.func.to_tsquery('simple', f'{_token}:*')),
+                    Ticket.ticket_code.ilike(f'%{_esc_tok}%', escape='\\'),
+                ]
+                if len(_token) >= 3:
+                    # 3+ chars also allow infix substring matches (e.g. "edi"/"edit"
+                    # matches Indonesian affixed words "Mengedit"/"Diedit", "sari"
+                    # matches "Permatasari", "ana" matches assignee "Kiana").
+                    _conds.extend([
+                        Ticket.title.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.description.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.submitter_name.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.category.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.output.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.submitter_department.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_tok}%', escape='\\')),
+                    ])
+                else:
+                    # 1-2 char tokens match Assignee by word-start only (avoids noise
+                    # like "ed" matching inside "Ahmed").
+                    _conds.append(
+                        Ticket.assigned_user.has(
+                            User.full_name.op('~*')(rf'(^|[^a-zA-Z0-9]){_token}')
+                        )
+                    )
+                query = query.filter(db.or_(*_conds))
+        else:
+            # SQLite fallback (used in test suite)
+            for _token in _tokens:
+                _esc_tok = _escape_like(_token)
+                if len(_token) >= 3 or _token.isdigit():
+                    _conds = [
+                        Ticket.ticket_code.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.title.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.description.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.submitter_name.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.category.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.output.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.submitter_department.ilike(f'%{_esc_tok}%', escape='\\'),
+                        Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_tok}%', escape='\\')),
+                    ]
+                else:
+                    _conds = [
+                        Ticket.ticket_code.ilike(f'%{_esc_tok}%', escape='\\'),
+                        _sqlite_word_prefix(Ticket.title, _esc_tok),
+                        _sqlite_word_prefix(Ticket.description, _esc_tok),
+                        _sqlite_word_prefix(Ticket.submitter_name, _esc_tok),
+                        _sqlite_word_prefix(Ticket.category, _esc_tok),
+                        _sqlite_word_prefix(Ticket.output, _esc_tok),
+                        _sqlite_word_prefix(Ticket.submitter_department, _esc_tok),
+                        Ticket.assigned_user.has(_sqlite_word_prefix(User.full_name, _esc_tok)),
+                    ]
+                query = query.filter(db.or_(*_conds))
+
+        if clean_raw:
+            _esc_raw = _escape_like(clean_raw)
+            _first_tok = _tokens[0] if _tokens else clean_raw.lower()
+            _esc_first = _escape_like(_first_tok)
+
+            tier3_conds = [
+                _sqlite_word_prefix(Ticket.title, _esc_first),
+                _sqlite_word_prefix(Ticket.submitter_name, _esc_first),
+                _sqlite_word_prefix(Ticket.category, _esc_first),
+                _sqlite_word_prefix(Ticket.output, _esc_first),
+                Ticket.assigned_user.has(_sqlite_word_prefix(User.full_name, _esc_first)),
+            ]
+            if len(clean_raw) >= 3:
+                tier3_conds.append(Ticket.title.ilike(f'%{_esc_raw}%', escape='\\'))
+            if len(_first_tok) >= 3:
+                tier3_conds.extend([
+                    Ticket.title.ilike(f'%{_esc_first}%', escape='\\'),
+                    Ticket.submitter_name.ilike(f'%{_esc_first}%', escape='\\'),
+                    Ticket.category.ilike(f'%{_esc_first}%', escape='\\'),
+                    Ticket.output.ilike(f'%{_esc_first}%', escape='\\'),
+                    Ticket.assigned_user.has(User.full_name.ilike(f'%{_esc_first}%', escape='\\')),
+                ])
+
+            search_rank = case(
+                # Tier 0: exact ticket code
+                (db.func.lower(Ticket.ticket_code) == clean_raw.lower(), 0),
+                # Tier 1: ticket code or title starts with query
+                (
+                    db.or_(
+                        Ticket.ticket_code.ilike(f'{_esc_raw}%', escape='\\'),
+                        Ticket.title.ilike(f'{_esc_raw}%', escape='\\'),
+                    ),
+                    1,
+                ),
+                # Tier 2: word in title starts with query, or ticket code contains query
+                (
+                    db.or_(
+                        Ticket.title.ilike(f'% {_esc_raw}%', escape='\\'),
+                        Ticket.title.ilike(f'%-{_esc_raw}%', escape='\\'),
+                        Ticket.title.ilike(f'%/{_esc_raw}%', escape='\\'),
+                        Ticket.ticket_code.ilike(f'%{_esc_raw}%', escape='\\'),
+                    ),
+                    2,
+                ),
+                # Tier 3: title/submitter/category/assignee match
+                (db.or_(*tier3_conds), 3),
+                # Tier 4: description / department / secondary matches
+                else_=4,
+            )
 
     if start_date:
         try:
@@ -263,15 +429,21 @@ def get_tickets():
 
     raw_per_page = request.args.get('per_page', default=None, type=int)
     
+    order_clauses = (
+        (search_rank, status_order, Ticket.created_at.desc())
+        if search_rank is not None
+        else (status_order, Ticket.created_at.desc())
+    )
+
     if page is not None:
         per_page = max(1, min(raw_per_page or 20, 1000))
-        query = query.order_by(status_order, Ticket.created_at.desc()).offset((page - 1) * per_page).limit(per_page)
+        query = query.order_by(*order_clauses).offset((page - 1) * per_page).limit(per_page)
     elif raw_per_page is not None:
         per_page = max(1, min(raw_per_page, 1000))
-        query = query.order_by(status_order, Ticket.created_at.desc()).limit(per_page)
+        query = query.order_by(*order_clauses).limit(per_page)
     else:
         per_page = None
-        query = query.order_by(status_order, Ticket.created_at.desc())
+        query = query.order_by(*order_clauses)
 
     tickets = query.all()
     
@@ -548,6 +720,8 @@ def update_ticket_status(ticket_id):
     try:
         ticket = TicketService.update_ticket_status(ticket.id, status, resolution_summary, resolved_at_str, reason, user_id, resolution_image_url)
     except ValueError as ve:
+        from app import db
+        db.session.rollback()
         # 409: aturan bisnis melarang transisi ini (mis. LOCK status New utk tiket yg pernah diambil)
         return jsonify({'success': False, 'error': str(ve)}), 409
 

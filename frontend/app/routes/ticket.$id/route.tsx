@@ -23,8 +23,11 @@ import {
   settingsApi,
   type Priority,
   type Category,
+  type Output,
   type Status,
+  type Team,
 } from "~/services/settings.service";
+import { filterCategoriesForTeam, isCocTicket } from "~/utils/ticket-ui";
 import { runWithUserSession } from "~/services/session.service";
 import type { Route } from "./+types/route";
 import styles from "./style.module.css";
@@ -64,12 +67,13 @@ export async function loader({ request, params }: Route.LoaderArgs) {
         priorities: [] as Priority[],
         statuses: [] as Status[],
         categories: [] as Category[],
+        outputs: [] as Output[],
         holidays: [],
       };
     }
 
     // Fetch semua data secara paralel (endpoint khusus staff dilewati saat mode public guest)
-    const [ticket, agents, prioritiesRes, statusesRes, categoriesRes, holidaysRes] =
+    const [ticket, agents, prioritiesRes, statusesRes, categoriesRes, outputsRes, holidaysRes, teamsRes] =
       await Promise.all([
         getTicketById(ticketId_val),
         session ? getAgents() : Promise.resolve([]),
@@ -81,9 +85,21 @@ export async function loader({ request, params }: Route.LoaderArgs) {
           ? settingsApi.getCategories()
           : Promise.resolve({ success: true, data: { data: [] } }),
         session
+          ? settingsApi.getOutputs()
+          : Promise.resolve({ success: true, data: { data: [] } }),
+        session
           ? settingsApi.getHolidays()
           : Promise.resolve({ success: true, data: { data: [] } }),
+        session
+          ? settingsApi.getTeams()
+          : Promise.resolve({ success: true, data: { data: [] } }),
       ]);
+
+    const teams = ((teamsRes as any)?.data?.data || []) as Team[];
+    const effectiveTeamId =
+      ticket?.teamId ??
+      (ticket?.teamCode ? teams.find((t) => t.code === ticket.teamCode)?.id : undefined) ??
+      teams.find((t) => t.code === "IT")?.id;
 
     return {
       session,
@@ -92,16 +108,8 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       agents,
       priorities: (prioritiesRes.data?.data || []) as Priority[],
       statuses: ((statusesRes.data?.data || []) as Status[]).filter(s => s.showOnItHelpdesk !== false),
-      categories: ((categoriesRes.data?.data || []) as Category[]).filter((c) => {
-        // Samakan dengan form submit (submit-ticket): hanya kategori aktif
-        // milik tim tiket ini, plus kategori bersama (tanpa teamId).
-        // Kategori tiket saat ini selalu disertakan agar nilainya tidak
-        // hilang dari daftar pilihan.
-        if (ticket?.category && c.name === ticket.category) return true;
-        if (!c.isActive) return false;
-        if (ticket?.teamId == null) return true;
-        return !c.teamId || String(c.teamId) === String(ticket.teamId);
-      }),
+      categories: filterCategoriesForTeam((categoriesRes.data?.data || []) as Category[], effectiveTeamId),
+      outputs: filterCategoriesForTeam((outputsRes.data?.data || []) as Output[], effectiveTeamId),
       holidays: (holidaysRes.data?.data || []),
     };
   });
@@ -119,6 +127,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
     priorities,
     statuses,
     categories,
+    outputs,
     invalidNumericId,
     holidays,
   } = loaderData;
@@ -260,6 +269,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
                 statuses={statuses}
                 priorities={priorities}
                 categories={categories}
+                outputs={outputs}
                 currentUser={currentUser}
                 isAdministrator={isAdministrator}
                 isManagement={isManagement}
@@ -271,6 +281,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
                 status={actions.status}
                 priority={actions.priority}
                 category={actions.category}
+                output={actions.output}
                 assignedTo={actions.assignedTo}
                 collaborators={actions.collaborators}
                 collaboratorIds={actions.collaboratorIds}
@@ -279,6 +290,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
                 onStatusChange={actions.handleStatusChange}
                 onPriorityChange={actions.handlePriorityChange}
                 onCategoryChange={actions.handleCategoryChange}
+                onOutputChange={actions.handleOutputChange}
                 onAssignedToChange={actions.handleAssignedToChange}
                 onNoteChange={actions.setNewNote}
                 onNoteImageChange={actions.handleNoteImageChange}
@@ -297,7 +309,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
         {/* ── Dialogs ── */}
         <ResolveDialog
           open={actions.showResolveDialog}
-          onOpenChange={actions.setShowResolveDialog}
+          onOpenChange={actions.handleResolveDialogChange}
           categories={categories}
           resolveCategory={actions.resolveCategory}
           onResolveCategoryChange={actions.setResolveCategory}
@@ -310,6 +322,7 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
           resolutionImage={actions.resolutionImage}
           onResolutionImageChange={actions.handleResolutionImageChange}
           holidays={holidays}
+          allowAnyTime={isCocTicket(ticket)}
           onSubmit={actions.handleSubmitResolution}
         />
 

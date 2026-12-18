@@ -13,6 +13,7 @@ import { Button } from "~/components/ui/button/button";
 import {
   formatDate,
   formatDuration,
+  formatCalendarDuration,
   formatTimeRemaining,
   formatDeadlineRemaining,
   toDatetimeLocalString,
@@ -197,7 +198,9 @@ export function SlaCard({
 
   const rawTimeRemaining = formatTimeRemaining(ticket.slaDeadline, isGraphicDesign ? undefined : ticket.slaPausedAt, holidays);
   const timeDisplay = isResolved
-    ? formatDuration(ticket.takenAt ?? ticket.createdAt, ticket.resolvedAt || ticket.updatedAt, holidays)
+    ? (isGraphicDesign
+        ? formatCalendarDuration(ticket.takenAt ?? ticket.createdAt, ticket.resolvedAt || ticket.updatedAt)
+        : formatDuration(ticket.takenAt ?? ticket.createdAt, ticket.resolvedAt || ticket.updatedAt, holidays))
     : !ticket.slaDeadline
     ? (isGraphicDesign ? "-" : "Belum Diambil")
     : isGraphicDesign
@@ -281,17 +284,25 @@ function ResolvedTimeSection({
   onCancelEditResolvedAt,
   holidays,
 }: ResolvedTimeSectionProps) {
-  const editValidation = editResolvedAtValue ? validateWorkingHoursDateTime(editResolvedAtValue, holidays) : { valid: true };
+  const isGraphicDesign = isGraphicDesignTicket(ticket);
+  const editValidation = editResolvedAtValue
+    ? validateWorkingHoursDateTime(editResolvedAtValue, holidays, isGraphicDesign)
+    : { valid: true };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
       <div>
-        Total working time:{" "}
-        {formatDuration(
-          ticket.takenAt ?? ticket.createdAt,
-          ticket.resolvedAt || ticket.updatedAt,
-          holidays
-        )}
+        {isGraphicDesign ? "Total duration: " : "Total working time: "}
+        {isGraphicDesign
+          ? formatCalendarDuration(
+              ticket.takenAt ?? ticket.createdAt,
+              ticket.resolvedAt || ticket.updatedAt
+            )
+          : formatDuration(
+              ticket.takenAt ?? ticket.createdAt,
+              ticket.resolvedAt || ticket.updatedAt,
+              holidays
+            )}
       </div>
 
       {isEditingResolvedAt ? (
@@ -341,7 +352,7 @@ function ResolvedTimeSection({
             </Button>
           </div>
           <span style={{ fontSize: "0.7rem", color: "var(--color-neutral-10)" }}>
-            {getWorkingHoursLabel()} (Senin - Jumat)
+            {isGraphicDesign ? "Jadwal 24/7 (CORCOM) — maksimal waktu saat ini" : `${getWorkingHoursLabel()} (Senin - Jumat)`}
           </span>
           {!editValidation.valid && editValidation.error && (
             <span style={{ fontSize: "0.7rem", color: "#ef4444" }}>{editValidation.error}</span>

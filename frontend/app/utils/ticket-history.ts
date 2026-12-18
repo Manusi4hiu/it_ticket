@@ -43,6 +43,7 @@ const SYSTEM_NOTE_PATTERNS = [
   /Ticket taken by/i,
   /Ticket resolved on/i,
   /Kategori diganti/i,
+  /Output diganti/i,
   /Status diganti/i,
   /Assignee diganti/i,
   /Prioritas diganti/i,
@@ -179,6 +180,20 @@ export function parseSystemNote(note: RawNote): HistoryEntry | null {
       kind: "category",
       label: "Kategori Diubah",
       detail: `${stripHtml(m[1])} → ${stripHtml(m[2])}`,
+      reason,
+      author: note.author,
+      createdAt: note.createdAt,
+    };
+  }
+
+  // 6b. Output: "Output diganti dari 'X' menjadi 'Y'"
+  m = content.match(/Output diganti dari\s*'(.*?)'\s*menjadi\s*'(.*?)'/i);
+  if (m) {
+    return {
+      id: note.id,
+      kind: "other",
+      label: "Output Diubah",
+      detail: `${m[1]} → ${m[2]}`,
       reason,
       author: note.author,
       createdAt: note.createdAt,

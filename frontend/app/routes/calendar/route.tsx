@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 import type { Route } from "./+types/route";
 
@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
+  X,
   MessageSquare,
   AlertTriangle,
   Calendar,
@@ -55,14 +56,23 @@ import {
   type Agent,
 } from "~/services/ticket.service";
 
-import { settingsApi } from "~/services/settings.service";
+import { settingsApi, type Category } from "~/services/settings.service";
+import { filterCategoriesForTeam, isCocTicket } from "~/utils/ticket-ui";
 
 import { runWithAuth } from "~/services/session.service";
 
 import { ReasonDialog } from "~/routes/ticket.$id/components/ReasonDialog";
 
 import { ResolveDialog } from "~/routes/ticket.$id/components/ResolveDialog";
-import { isWorkingDay, validateWorkingHoursDateTime, getInitialWorkingDateTime, getSpecialHoliday } from "~/utils/date";
+import { TransferDialog } from "~/routes/ticket.$id/components/TransferDialog";
+import { toast } from "~/hooks/use-toast";
+import {
+  isWorkingDay,
+  validateWorkingHoursDateTime,
+  getInitialWorkingDateTime,
+  getSpecialHoliday,
+  toDatetimeLocalString,
+} from "~/utils/date";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
 import styles from "./style.module.css";
 
@@ -82,6 +92,15 @@ export async function loader({ request }: Route.LoaderArgs) {
     settingsApi.getHolidays(),
   ]);
 
+  const rawTeams = (Array.isArray((teamsRes as any)?.data?.data) ? (teamsRes as any).data.data : []) as any[];
+  const activeTeams = rawTeams.filter((t) => t.isActive !== false);
+  const sessionTeams = ((session as any)?.teams || []) as any[];
+  const isAdmin = session.userRole === "Administrator";
+  const teams =
+    isAdmin || sessionTeams.length === 0
+      ? activeTeams
+      : activeTeams.filter((t) => sessionTeams.some((st) => String(st.id) === String(t.id)));
+
   return {
     session,
     initialTickets: ticketsRes.tickets,
@@ -89,7 +108,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     statuses: (statusesRes.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false),
     categories: categoriesRes.data?.data || [],
     priorities: (prioritiesRes.data?.data || []).filter((p: any) => p.isActive !== false),
-    teams: ((teamsRes as any)?.data || []) as any[],
+    teams,
     activeTeamId: teamIdParam || session.lastActiveTeamId || null,
     holidays: holidaysRes.data?.data || [],
   };
@@ -118,10 +137,15 @@ export default function TicketCalendar() {
 
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Filters state: default to urlTeam if present, else activeTeamId, else "all"
+  // Filters state: default to urlTeam if valid, else activeTeamId if valid, else "all"
   const [selectedTeam, setSelectedTeam] = useState<string>(() => {
-    if (urlTeam) return urlTeam;
-    return activeTeamId ? String(activeTeamId) : "all";
+    if (urlTeam && urlTeam !== "all" && teams.some((t: any) => String(t.id) === String(urlTeam))) {
+      return urlTeam;
+    }
+    if (activeTeamId && teams.some((t: any) => String(t.id) === String(activeTeamId))) {
+      return String(activeTeamId);
+    }
+    return "all";
   });
 
   // Sync tickets with incoming loader data
@@ -129,13 +153,16 @@ export default function TicketCalendar() {
     setTickets(initialTickets);
   }, [initialTickets]);
 
-  // Sync selectedTeam whenever urlTeam changes (including when removed -> "all")
+  // Sync selectedTeam ONLY when urlTeam query param actually changes
+  const prevUrlTeamRef = useRef<string | null>(urlTeam);
   useEffect(() => {
-    const current = urlTeam || "all";
+    if (urlTeam === prevUrlTeamRef.current) return;
+    prevUrlTeamRef.current = urlTeam;
+    const current = urlTeam && urlTeam !== "all" ? urlTeam : "all";
     if (current !== selectedTeam) {
       setSelectedTeam(current);
     }
-  }, [urlTeam]);
+  }, [urlTeam, selectedTeam]);
 
   // Sync when another page/header dispatches app-team-changed
   useEffect(() => {
@@ -153,10 +180,11 @@ export default function TicketCalendar() {
 
   const handleTeamChange = (val: string) => {
     setSelectedTeam(val);
+    setSelectedCategory("all");
     if (val === "all") {
       setActiveTeamId(null);
       if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("app-team-changed", { detail: { teamId: "all" } }));
+        window.dispatchEvent(new CustomEvent("app-team-changed", { detail: { teamId: null } }));
       }
       navigate("/calendar", { replace: true });
     } else {
@@ -167,8 +195,15 @@ export default function TicketCalendar() {
       navigate(`/calendar?teamId=${val}`, { replace: true });
     }
   };
-  const selectedTeamCode = teams.find((team: any) => String(team.id) === selectedTeam)?.code;
+  const selectedTeamCode = Array.isArray(teams)
+    ? teams.find((team: any) => String(team.id) === selectedTeam)?.code
+    : undefined;
   const [selectedCategory, setSelectedCategory] = useState("all");
+
+  const visibleCategories = useMemo(
+    () => filterCategoriesForTeam(categories as Category[], selectedTeam === "all" ? null : selectedTeam),
+    [categories, selectedTeam]
+  );
 
   const [selectedPriority, setSelectedPriority] = useState("all");
 
@@ -203,8 +238,30 @@ export default function TicketCalendar() {
 
   const [showResolveDialog, setShowResolveDialog] = useState(false);
 
+  // Oper (transfer) tiket yang sudah dipegang staff lain wajib disertai alasan
+
+  const [showTransferDialog, setShowTransferDialog] = useState(false);
+
+  const [transferReason, setTransferReason] = useState("");
+
+  const [transferTarget, setTransferTarget] = useState<{ agentId: string; agentName: string } | null>(null);
+
   const [pendingStatusUpdate, setPendingStatusUpdate] = useState<{ ticketId: string; targetStatus: string } | null>(
     null,
+  );
+
+  const resolveTicketTeamId = useMemo(() => {
+    const targetTicket =
+      (pendingStatusUpdate
+        ? tickets.find((t) => t.id.toString() === pendingStatusUpdate.ticketId)
+        : null) || selectedTicket;
+    const itTeam = Array.isArray(teams) ? teams.find((t: any) => t.code === "IT") : undefined;
+    return targetTicket?.teamId ?? itTeam?.id ?? null;
+  }, [pendingStatusUpdate, tickets, selectedTicket, teams]);
+
+  const resolveDialogCategories = useMemo(
+    () => filterCategoriesForTeam(categories as Category[], resolveTicketTeamId),
+    [categories, resolveTicketTeamId]
   );
 
   const [statusReason, setStatusReason] = useState("");
@@ -229,13 +286,71 @@ export default function TicketCalendar() {
 
   const [addTaskDesc, setAddTaskDesc] = useState("");
 
+  const [addTaskTeamId, setAddTaskTeamId] = useState<string>(() => {
+    if (selectedTeam !== "all") return selectedTeam;
+    return Array.isArray(teams) && teams[0]?.id != null ? String(teams[0].id) : "";
+  });
+
   const [addTaskPriority, setAddTaskPriority] = useState("medium");
 
-  const [addTaskCategory, setAddTaskCategory] = useState("Development");
+  const [addTaskCategory, setAddTaskCategory] = useState("");
+
+  const [addTaskDeadline, setAddTaskDeadline] = useState("");
 
   const [addTaskAssigneeId, setAddTaskAssigneeId] = useState("unassigned");
 
+  const [addTaskError, setAddTaskError] = useState("");
+
   const [isTaskSubmitting, setIsTaskSubmitting] = useState(false);
+
+  const addTaskTeamObj = useMemo(
+    () => (Array.isArray(teams) ? teams.find((t: any) => String(t.id) === String(addTaskTeamId)) : undefined),
+    [teams, addTaskTeamId]
+  );
+
+  const isAddTaskCoc = String(addTaskTeamObj?.code || "").toUpperCase() === "COC";
+
+  const addTaskCategories = useMemo(() => {
+    const scoped = filterCategoriesForTeam(categories as Category[], addTaskTeamId || null);
+    if (isAddTaskCoc) {
+      return scoped.filter((c) => String(c.name || "").trim().toLowerCase() !== "development");
+    }
+    return scoped;
+  }, [categories, addTaskTeamId, isAddTaskCoc]);
+
+  const addTaskAgents = useMemo(() => {
+    const activeAgents = (agents as Agent[]).filter((a) => a.isActive !== false);
+    if (!addTaskTeamId) return activeAgents;
+    return activeAgents.filter(
+      (a) => !Array.isArray(a.teams) || a.teams.length === 0 || a.teams.some((t) => String(t.id) === String(addTaskTeamId))
+    );
+  }, [agents, addTaskTeamId]);
+
+  useEffect(() => {
+    if (!isAddDialogOpen) return;
+    if (selectedTeam !== "all") {
+      setAddTaskTeamId(selectedTeam);
+    } else if (!addTaskTeamId && Array.isArray(teams) && teams[0]?.id != null) {
+      setAddTaskTeamId(String(teams[0].id));
+    }
+    setAddTaskError("");
+  }, [isAddDialogOpen, selectedTeam, teams]);
+
+  useEffect(() => {
+    if (addTaskCategories.length === 0) {
+      if (addTaskCategory !== "") setAddTaskCategory("");
+      return;
+    }
+    if (!addTaskCategories.some((c) => c.name === addTaskCategory)) {
+      setAddTaskCategory(addTaskCategories[0].name);
+    }
+  }, [addTaskCategories, addTaskCategory]);
+
+  useEffect(() => {
+    if (addTaskAssigneeId !== "unassigned" && !addTaskAgents.some((a) => String(a.id) === addTaskAssigneeId)) {
+      setAddTaskAssigneeId("unassigned");
+    }
+  }, [addTaskAgents, addTaskAssigneeId]);
 
   // Priority quick-add mengikuti master aktif ("medium" bila ada, else opsi aktif pertama)
 
@@ -362,10 +477,21 @@ export default function TicketCalendar() {
 
       const matchesSearch =
         searchQuery.trim() === "" ||
-        t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (t.ticketCode && t.ticketCode.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        t.submitterName.toLowerCase().includes(searchQuery.toLowerCase());
+        searchQuery
+          .toLowerCase()
+          .split(/\s+/)
+          .map((tok) => tok.replace(/^#+/, ""))
+          .filter(Boolean)
+          .every(
+            (q) =>
+              (t.title || "").toLowerCase().includes(q) ||
+              (t.description || "").toLowerCase().includes(q) ||
+              (t.ticketCode ? t.ticketCode.toLowerCase().includes(q) : false) ||
+              (t.submitterName || "").toLowerCase().includes(q) ||
+              (t.category || "").toLowerCase().includes(q) ||
+              (t.assignedTo || "").toLowerCase().includes(q) ||
+              (t.submitterDepartment || "").toLowerCase().includes(q)
+          );
 
       // Category filter
 
@@ -383,38 +509,36 @@ export default function TicketCalendar() {
     });
   }, [tickets, selectedTeam, searchQuery, selectedCategory, selectedPriority, selectedStatus]);
 
+  // Tanggal efektif tiket di kalender sesuai mode (`deadline` vs `created`).
+  // Tiket IT tidak dijadwalkan di akhir pekan/hari libur pada mode deadline,
+  // sedangkan tiket CORCOM (`teamCode === "COC"`) beroperasi 24/7 dan tetap tampil.
+  const getCalendarTicketDate = React.useCallback(
+    (ticket: Ticket): Date | null => {
+      const raw = dateField === "deadline" ? ticket.slaDeadline : ticket.createdAt;
+      if (!raw) return null;
+      const dt = new Date(raw);
+      if (isNaN(dt.getTime())) return null;
+      if (dateField === "deadline" && ticket.teamCode !== "COC") {
+        const dow = dt.getDay();
+        if (dow === 0 || dow === 6 || !isWorkingDay(dt, holidays)) {
+          return null;
+        }
+      }
+      return dt;
+    },
+    [dateField, holidays],
+  );
+
   // Map tickets to calendar days and sort chronologically by deadline/created time
 
   const ticketsByDay = useMemo(() => {
     const map: Record<string, Ticket[]> = {};
 
     filteredTickets.forEach((ticket) => {
-      const isDesign =
-        ticket.teamCode === "COC";
-
-      // Di mode deadline: gunakan slaDeadline.
-      // Tiket IT tanpa deadline tidak boleh ditampilkan di kalender target deadline.
+      // Di mode deadline: gunakan slaDeadline (IT wajib di hari/jam kerja, CORCOM 24/7).
       // Di mode created: gunakan createdAt.
-      const dateToCompare = dateField === "deadline" ? ticket.slaDeadline : ticket.createdAt;
-
-      if (!dateToCompare) return;
-
-      const dateObj = new Date(dateToCompare);
-      if (isNaN(dateObj.getTime())) return;
-
-      // Aturan bisnis: Jika melihat SLA Target Deadline, tanggal akhir pekan (Sabtu/Minggu)
-      // dan hari libur nasional harus kosong untuk tiket IT (tidak boleh ada deadline IT di hari libur).
-      if (dateField === "deadline") {
-        if (!isDesign) {
-          const dayOfWeek = dateObj.getDay();
-          if (dayOfWeek === 0 || dayOfWeek === 6) {
-            return;
-          }
-          if (!isWorkingDay(dateObj, holidays)) {
-            return;
-          }
-        }
-      }
+      const dateObj = getCalendarTicketDate(ticket);
+      if (!dateObj) return;
 
       const key = `${dateObj.getFullYear()}-${dateObj.getMonth()}-${dateObj.getDate()}`;
 
@@ -437,22 +561,13 @@ export default function TicketCalendar() {
     });
 
     return map;
-  }, [filteredTickets, dateField, holidays]);
+  }, [filteredTickets, getCalendarTicketDate, dateField]);
 
   // Ringkasan beban kerja dan target rilis bulanan (untuk visualisasi hari padat vs longgar)
   const monthSummary = useMemo(() => {
     const inMonth = filteredTickets.filter((t) => {
-      const isDesign = t.teamCode === "COC";
-      const d = dateField === "deadline" ? t.slaDeadline : t.createdAt;
-      if (!d) return false;
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return false;
-      if (dateField === "deadline" && !isDesign) {
-        const dayOfWeek = dt.getDay();
-        if (dayOfWeek === 0 || dayOfWeek === 6) return false;
-        if (!isWorkingDay(dt, holidays)) return false;
-      }
-      return dt.getFullYear() === year && dt.getMonth() === month;
+      const dt = getCalendarTicketDate(t);
+      return dt !== null && dt.getFullYear() === year && dt.getMonth() === month;
     });
 
     const total = inMonth.length;
@@ -520,7 +635,7 @@ export default function TicketCalendar() {
 
       peakCount,
     };
-  }, [filteredTickets, dateField, year, month, holidays]);
+  }, [filteredTickets, getCalendarTicketDate, year, month]);
 
   // Helper to check if a day is today
 
@@ -544,21 +659,15 @@ export default function TicketCalendar() {
   const monthAgendaTickets = useMemo(() => {
     const list: { date: Date; ticket: Ticket }[] = [];
     filteredTickets.forEach((t) => {
-      const d = dateField === "deadline" ? t.slaDeadline : t.createdAt;
-      if (!d) return;
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return;
-      if (dateField === "deadline") {
-        const dow = dt.getDay();
-        if (dow === 0 || dow === 6 || !isWorkingDay(dt, holidays)) return;
-      }
+      const dt = getCalendarTicketDate(t);
+      if (!dt) return;
       if (dt.getFullYear() === year && dt.getMonth() === month) {
         list.push({ date: dt, ticket: t });
       }
     });
     list.sort((a, b) => a.date.getTime() - b.date.getTime());
     return list;
-  }, [filteredTickets, dateField, year, month, holidays]);
+  }, [filteredTickets, getCalendarTicketDate, year, month]);
 
   // Helper to color priorities — warna diambil dari master, fallback ke peta lama
 
@@ -630,7 +739,7 @@ export default function TicketCalendar() {
     }
   };
 
-  const handleResolveDirect = async (ticketId: string, summary: string, dateStr: string, image: File | null) => {
+  const handleResolveDirect = async (ticketId: string, summary: string, dateStr: string, image: File | null, nextCategory?: string) => {
     try {
       const updated = await updateTicketStatus(
         ticketId,
@@ -641,9 +750,14 @@ export default function TicketCalendar() {
       );
 
       if (updated) {
-        setTickets((prev) => prev.map((t) => (t.id.toString() === ticketId ? updated : t)));
+        let finalTicket = updated;
+        if (nextCategory && nextCategory !== updated.category) {
+          const catUpdated = await updateTicket(ticketId, { category: nextCategory });
+          if (catUpdated) finalTicket = catUpdated;
+        }
+        setTickets((prev) => prev.map((t) => (t.id.toString() === ticketId ? finalTicket : t)));
 
-        if (selectedTicket && selectedTicket.id.toString() === ticketId) setSelectedTicket(updated);
+        if (selectedTicket && selectedTicket.id.toString() === ticketId) setSelectedTicket(finalTicket);
       }
     } catch (err) {
       console.error("Failed to resolve:", err);
@@ -652,21 +766,91 @@ export default function TicketCalendar() {
 
   // Handle change assignee inside detail modal
 
-  const handleAssignChange = async (agentIdStr: string) => {
-    if (!selectedTicket) return;
-
-    const agentId = agentIdStr === "unassigned" ? null : agentIdStr;
+  const runAssign = async (agentId: string | null, reason?: string): Promise<boolean> => {
+    if (!selectedTicket) return false;
 
     try {
-      const updated = await assignTicket(selectedTicket.id.toString(), agentId);
+      const updated = await assignTicket(selectedTicket.id.toString(), agentId, reason);
 
       if (updated) {
         setTickets((prev) => prev.map((t) => (t.id === selectedTicket.id ? updated : t)));
 
         setSelectedTicket(updated);
+
+        return true;
       }
     } catch (err) {
       console.error("Failed to assign ticket:", err);
+    }
+
+    toast({
+      title: "Gagal mengubah assignee",
+      description: "Perubahan assignee ditolak server. Muat ulang halaman lalu coba lagi.",
+      variant: "destructive",
+    });
+
+    return false;
+  };
+
+  const handleAssignChange = async (agentIdStr: string) => {
+    if (!selectedTicket) return;
+
+    // Tiket yang sudah pernah diambil tidak boleh dikembalikan ke pool unassigned
+
+    if (agentIdStr === "unassigned") {
+      if (selectedTicket.assignedToId) {
+        toast({
+          title: "Tidak bisa melepas assignee",
+          description: "Tiket yang sudah diambil tidak bisa dikembalikan ke Unassigned. Gunakan oper ke staff lain dengan alasan.",
+          variant: "destructive",
+        });
+      }
+
+      return;
+    }
+
+    const holderId = selectedTicket.assignedToId ? String(selectedTicket.assignedToId) : null;
+
+    // Oper ke staff lain (tiket sudah dipegang) → wajib isi alasan lewat dialog
+
+    if (holderId && holderId !== agentIdStr) {
+      const agent = (agents as Agent[]).find((a) => String(a.id) === agentIdStr);
+
+      setTransferTarget({ agentId: agentIdStr, agentName: agent?.name || "staff lain" });
+
+      setTransferReason("");
+
+      setShowTransferDialog(true);
+
+      return;
+    }
+
+    // Pengambilan pertama (unassigned → staff) tidak perlu alasan
+
+    await runAssign(agentIdStr);
+  };
+
+  const handleSubmitTransfer = async () => {
+    if (!transferTarget) return;
+
+    if (!transferReason.trim()) {
+      toast({
+        title: "Alasan wajib diisi",
+        description: "Jelaskan mengapa tiket ini dioper ke staff lain.",
+        variant: "destructive",
+      });
+
+      return;
+    }
+
+    const ok = await runAssign(transferTarget.agentId, transferReason.trim());
+
+    if (ok) {
+      setShowTransferDialog(false);
+
+      setTransferTarget(null);
+
+      setTransferReason("");
     }
   };
 
@@ -683,10 +867,19 @@ export default function TicketCalendar() {
       (targetStatus.toLowerCase() === "resolved" || targetStatus.toLowerCase() === "closed") &&
       !selectedTicket.resolutionSummary;
 
+    const targetTicket =
+      tickets.find((t) => String(t.id) === String(ticketId)) || selectedTicket;
+
     if (isResolvingWithoutSummary) {
       setPendingStatusUpdate({ ticketId, targetStatus });
+      setResolveCategory("");
+      setResolveCategoryError("");
 
-      setResolveDate(getInitialWorkingDateTime(new Date(), holidays));
+      setResolveDate(
+        isCocTicket(targetTicket)
+          ? toDatetimeLocalString(new Date())
+          : getInitialWorkingDateTime(new Date(), holidays)
+      );
 
       setShowResolveDialog(true);
 
@@ -708,6 +901,16 @@ export default function TicketCalendar() {
     await handleUpdateStatusDirect(ticketId, targetStatus);
   };
 
+  const pendingResolveTicket = useMemo(() => {
+    if (pendingStatusUpdate) {
+      return (
+        tickets.find((t) => String(t.id) === String(pendingStatusUpdate.ticketId)) ||
+        selectedTicket
+      );
+    }
+    return selectedTicket;
+  }, [pendingStatusUpdate, tickets, selectedTicket]);
+
   const handleSubmitResolution = async () => {
     if (!pendingStatusUpdate) return;
 
@@ -721,10 +924,16 @@ export default function TicketCalendar() {
       return;
     }
 
-    const val = validateWorkingHoursDateTime(resolveDate, holidays);
+    const isCocTarget = isCocTicket(pendingResolveTicket);
+    const val = validateWorkingHoursDateTime(resolveDate, holidays, isCocTarget);
 
     if (!val.valid) {
-      setResolutionError(val.error || "Waktu penyelesaian di luar jam kerja operasional.");
+      setResolutionError(
+        val.error ||
+          (isCocTarget
+            ? "Waktu penyelesaian tidak boleh di masa depan."
+            : "Waktu penyelesaian di luar jam kerja operasional.")
+      );
 
       return;
     }
@@ -743,6 +952,8 @@ export default function TicketCalendar() {
       resolveDate,
 
       resolutionImage,
+
+      resolveCategory,
     );
 
     setShowResolveDialog(false);
@@ -752,6 +963,8 @@ export default function TicketCalendar() {
     setResolutionSummary("");
 
     setResolutionImage(null);
+
+    setResolveCategory("");
   };
 
   // Handle add note
@@ -790,26 +1003,50 @@ export default function TicketCalendar() {
 
   const handleQuickAddTask = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAddTaskError("");
 
-    if (!addTaskTitle.trim() || !addTaskDesc.trim()) return;
+    if (!addTaskTitle.trim() || !addTaskDesc.trim()) {
+      setAddTaskError("Judul dan deskripsi wajib diisi.");
+      return;
+    }
+
+    if (!addTaskCategory) {
+      setAddTaskError("Kategori wajib dipilih.");
+      return;
+    }
+
+    let deadlineIso: string | undefined = undefined;
+    if (isAddTaskCoc) {
+      if (!addTaskDeadline.trim()) {
+        setAddTaskError("Target Deadline (WIB) wajib diisi untuk tiket CORCOM.");
+        return;
+      }
+      const parsedDl = new Date(`${addTaskDeadline}:00+07:00`);
+      if (isNaN(parsedDl.getTime())) {
+        setAddTaskError("Format Target Deadline tidak valid.");
+        return;
+      }
+      if (parsedDl.getTime() < Date.now() - 60_000) {
+        setAddTaskError("Target Deadline tidak boleh di masa lalu.");
+        return;
+      }
+      deadlineIso = parsedDl.toISOString();
+    }
 
     setIsTaskSubmitting(true);
 
     try {
       const newTicket = await createTicket({
-        title: addTaskTitle,
-
-        description: addTaskDesc,
-
-        priority: addTaskPriority,
-
+        title: addTaskTitle.trim(),
+        description: addTaskDesc.trim(),
+        priority: resolvedAddPriority,
         category: addTaskCategory,
-
-        submitterName: session?.userName || "IT Staff",
-
+        submitterName: session?.userName || "Staff",
         submitterEmail: session?.userEmail || "staff@internal.corp",
-
         assignedToId: addTaskAssigneeId === "unassigned" ? undefined : addTaskAssigneeId,
+        teamId: addTaskTeamId || undefined,
+        teamCode: addTaskTeamObj?.code || undefined,
+        deadline: deadlineIso,
       });
 
       if (newTicket) {
@@ -823,12 +1060,15 @@ export default function TicketCalendar() {
 
         setAddTaskPriority("medium");
 
-        setAddTaskCategory("Development");
+        setAddTaskDeadline("");
 
         setAddTaskAssigneeId("unassigned");
+
+        setAddTaskError("");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to add task:", err);
+      setAddTaskError(err?.message || "Gagal membuat task/tiket.");
     } finally {
       setIsTaskSubmitting(false);
     }
@@ -1077,8 +1317,26 @@ export default function TicketCalendar() {
                 placeholder="Search tickets..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  }
+                }}
                 className={styles.searchInput}
               />
+
+              {searchQuery && (
+                <button
+                  type="button"
+                  className={styles.searchClearBtn}
+                  onClick={() => setSearchQuery("")}
+                  title="Clear search"
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
 
             {/* 3 Dropdown Filters (Category, Priority, Status) */}
@@ -1103,7 +1361,7 @@ export default function TicketCalendar() {
                 >
                   <SelectItem value="all">All Categories</SelectItem>
 
-                  {categories.map((c: any) => (
+                  {visibleCategories.map((c: any) => (
                     <SelectItem key={c.id} value={c.name}>
                       {c.name}
                     </SelectItem>
@@ -1547,9 +1805,11 @@ export default function TicketCalendar() {
                       value={selectedTicket.assignedToId ? selectedTicket.assignedToId.toString() : "unassigned"}
                       onChange={(e) => handleAssignChange(e.target.value)}
                     >
-                      <option value="unassigned" className={styles.selectOption}>
-                        Unassigned
-                      </option>
+                      {!selectedTicket.assignedToId && (
+                        <option value="unassigned" className={styles.selectOption}>
+                          Unassigned
+                        </option>
+                      )}
 
                       {agents.map((agent: Agent) => (
                         <option key={agent.id} value={agent.id.toString()} className={styles.selectOption}>
@@ -1610,6 +1870,27 @@ export default function TicketCalendar() {
         </DialogContent>
       </Dialog>
 
+      {/* Transfer Dialog — alasan oper wajib saat mengganti assignee tiket yang sudah dipegang */}
+
+      <TransferDialog
+        open={showTransferDialog}
+        onOpenChange={(open) => {
+          setShowTransferDialog(open);
+
+          if (!open) {
+            setTransferTarget(null);
+
+            setTransferReason("");
+          }
+        }}
+        reason={transferReason}
+        onReasonChange={setTransferReason}
+        onSubmit={handleSubmitTransfer}
+        fromName={selectedTicket?.assignedTo || "-"}
+        toName={transferTarget?.agentName || "-"}
+        ticketCode={selectedTicket?.ticketCode}
+      />
+
       {/* Reason Dialog for Status Updates that require reason */}
 
       <ReasonDialog
@@ -1656,7 +1937,7 @@ export default function TicketCalendar() {
             setResolveCategoryError("");
           }
         }}
-        categories={[]}
+        categories={resolveDialogCategories}
         resolveCategory={resolveCategory}
         onResolveCategoryChange={setResolveCategory}
         resolveCategoryError={resolveCategoryError}
@@ -1668,6 +1949,7 @@ export default function TicketCalendar() {
         resolutionImage={resolutionImage}
         onResolutionImageChange={setResolutionImage}
         holidays={holidays}
+        allowAnyTime={isCocTicket(pendingResolveTicket)}
         onSubmit={handleSubmitResolution}
       />
 
@@ -1683,6 +1965,31 @@ export default function TicketCalendar() {
           </DialogHeader>
 
           <form onSubmit={handleQuickAddTask} style={{ marginTop: 12 }}>
+            {addTaskError && (
+              <Alert variant="destructive" className="mb-3 bg-red-950/60 border-red-700/60 text-red-200">
+                <AlertDescription>{addTaskError}</AlertDescription>
+              </Alert>
+            )}
+
+            {Array.isArray(teams) && teams.length > 0 && (
+              <div className={styles.formGroup}>
+                <span className={styles.formLabel}>Team</span>
+
+                <select
+                  className={styles.prioritySelect}
+                  value={addTaskTeamId}
+                  onChange={(e) => setAddTaskTeamId(e.target.value)}
+                  disabled={teams.length <= 1}
+                >
+                  {teams.map((t: any) => (
+                    <option key={t.id} value={String(t.id)} className={styles.selectOption}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className={styles.formGroup}>
               <span className={styles.formLabel}>Title</span>
 
@@ -1707,6 +2014,20 @@ export default function TicketCalendar() {
               />
             </div>
 
+            {isAddTaskCoc && (
+              <div className={styles.formGroup}>
+                <span className={styles.formLabel}>Target Deadline (WIB) *</span>
+
+                <Input
+                  type="datetime-local"
+                  value={addTaskDeadline}
+                  onChange={(e) => setAddTaskDeadline(e.target.value)}
+                  required
+                  className="bg-slate-950 text-white border-slate-800 rounded-lg text-sm"
+                />
+              </div>
+            )}
+
             <div className={styles.formGroup}>
               <span className={styles.formLabel}>Category</span>
 
@@ -1714,12 +2035,19 @@ export default function TicketCalendar() {
                 className={styles.prioritySelect}
                 value={addTaskCategory}
                 onChange={(e) => setAddTaskCategory(e.target.value)}
+                required
               >
-                {categories.map((c: any) => (
-                  <option key={c.id} value={c.name} className={styles.selectOption}>
-                    {c.name}
+                {addTaskCategories.length === 0 ? (
+                  <option value="" disabled className={styles.selectOption}>
+                    Tidak ada kategori aktif untuk tim ini
                   </option>
-                ))}
+                ) : (
+                  addTaskCategories.map((c: any) => (
+                    <option key={c.id} value={c.name} className={styles.selectOption}>
+                      {c.name}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -1752,7 +2080,7 @@ export default function TicketCalendar() {
                     Unassigned
                   </option>
 
-                  {agents.map((agent: Agent) => (
+                  {addTaskAgents.map((agent: Agent) => (
                     <option key={agent.id} value={agent.id.toString()} className={styles.selectOption}>
                       {agent.name}
                     </option>

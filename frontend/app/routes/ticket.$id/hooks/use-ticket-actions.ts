@@ -27,6 +27,7 @@ import {
   getInitialWorkingDateTime,
   type HolidayLike,
 } from "~/utils/date";
+import { isCocTicket } from "~/utils/ticket-ui";
 import type { Agent } from "~/services/ticket.service";
 import type { Status } from "~/services/settings.service";
 import type { StaffInfo, CurrentUser } from "../types";
@@ -69,6 +70,7 @@ export function useTicketActions({
   const [status, setStatus] = useState<string>(initialTicket?.status || "New");
   const [priority, setPriority] = useState(initialTicket?.priority || "medium");
   const [category, setCategory] = useState(initialTicket?.category || "Uncategorized");
+  const [output, setOutput] = useState(initialTicket?.output || "");
   const [assignedTo, setAssignedTo] = useState(initialTicket?.assignedTo || "");
   const [collaborators, setCollaborators] = useState<string[]>(
     initialTicket?.collaborators || []
@@ -83,6 +85,7 @@ export function useTicketActions({
     setStatus(initialTicket.status || "New");
     setPriority(initialTicket.priority || "medium");
     setCategory(initialTicket.category || "Uncategorized");
+    setOutput(initialTicket.output || "");
     setAssignedTo(initialTicket.assignedTo || "");
     setCollaborators(initialTicket.collaborators || []);
     setCollaboratorIds((initialTicket.collaboratorIds || []).map(String));
@@ -245,6 +248,7 @@ export function useTicketActions({
         setTicket(updated);
         setStatus(updated.status);
         setCategory(updated.category);
+        setOutput(updated.output || "");
         setPriority(updated.priority);
         setAssignedTo(updated.assignedTo || "");
         toast({ title: "Saved", description: `${displayName} updated.`, variant: "success" });
@@ -252,12 +256,14 @@ export function useTicketActions({
         toast({ title: "Error", description: `Failed to update ${displayName}.`, variant: "destructive" });
         if (field === 'priority') setPriority(ticket.priority);
         if (field === 'category') setCategory(ticket.category);
+        if (field === 'output') setOutput(ticket.output || "");
         if (field === 'assignedToId') setAssignedTo(ticket.assignedTo || "");
       }
     } catch {
       toast({ title: "Error", description: `Failed to update ${displayName}.`, variant: "destructive" });
       if (field === 'priority') setPriority(ticket.priority);
       if (field === 'category') setCategory(ticket.category);
+      if (field === 'output') setOutput(ticket.output || "");
       if (field === 'assignedToId') setAssignedTo(ticket.assignedTo || "");
     }
   };
@@ -323,6 +329,12 @@ export function useTicketActions({
     }
     setCategory(val);
     handleUpdateField('category', val, 'Category');
+  };
+
+  const handleOutputChange = (val: string) => {
+    const normalized = val === "__none__" ? "" : val;
+    setOutput(normalized);
+    handleUpdateField('output', normalized || null, 'Output');
   };
 
   const handleAssignedToChange = (val: string) => {
@@ -419,6 +431,7 @@ export function useTicketActions({
       if (updated) {
         setTicket(updated);
         setCategory(updated.category);
+        setOutput(updated.output || "");
         dialogSavedRef.current = true;
         setShowCategoryDialog(false);
         setCategoryOverride(null);
@@ -486,6 +499,7 @@ export function useTicketActions({
         setTicket(updated);
         setStatus(updated.status);
         setCategory(updated.category);
+        setOutput(updated.output || "");
         setPriority(updated.priority);
         setAssignedTo(updated.assignedTo || "");
         dialogSavedRef.current = true;
@@ -526,6 +540,29 @@ export function useTicketActions({
     }
   };
 
+  const resetAndOpenResolveDialog = () => {
+    dialogSavedRef.current = false;
+    setResolutionError("");
+    setResolutionSummary("");
+    setResolutionImage(null);
+    setResolveCategory("");
+    setResolveCategoryError("");
+    setResolveDate(
+      isCocTicket(ticket)
+        ? toDatetimeLocalString(new Date())
+        : getInitialWorkingDateTime(new Date(), holidays)
+    );
+    setShowResolveDialog(true);
+  };
+
+  const handleResolveDialogChange = (open: boolean) => {
+    setShowResolveDialog(open);
+    if (!open) {
+      if (!dialogSavedRef.current) setStatus(ticket.status);
+      dialogSavedRef.current = false;
+    }
+  };
+
   const handleStatusChange = (newStatus: string) => {
     // Guard: Radix Select kadang emit onValueChange dgn value kosong saat
     // re-render/reset — jangan dianggap perubahan status (mencegah dialog reason liar).
@@ -542,8 +579,7 @@ export function useTicketActions({
       !ticket?.resolutionSummary;
 
     if (isResolvingWithoutSummary) {
-      setResolveCategory("");
-      setShowResolveDialog(true);
+      resetAndOpenResolveDialog();
       return;
     }
 
@@ -614,36 +650,40 @@ export function useTicketActions({
   // ─────────────────────────────────────────────
 
   const handleOpenResolveDialog = () => {
-    if (ticket?.assignedTo && ticket.assignedTo !== currentUser?.name) {
-      toast({
-        title: "Wait a moment",
-        description: "Only the assigned staff can resolve this ticket.",
-        variant: "destructive",
-      });
-      return;
-    }
-    if (!ticket?.assignedTo) {
-      toast({
-        title: "Assignment Required",
-        description: "Please assign this ticket to yourself before resolving it.",
-        variant: "destructive",
-      });
-      setStatus(ticket.status);
-      return;
+    if (currentUser?.role === "Management") return;
+
+    const isOwner = currentUser
+      ? ticket?.assignedToId
+        ? String(ticket.assignedToId) === String(currentUser.id)
+        : Boolean(ticket?.assignedTo) && ticket.assignedTo === currentUser.name
+      : false;
+
+    if (!isAdmin) {
+      if ((ticket?.assignedTo || ticket?.assignedToId) && !isOwner) {
+        toast({
+          title: "Wait a moment",
+          description: "Only the assigned staff or an Administrator can resolve this ticket.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (!ticket?.assignedTo && !ticket?.assignedToId) {
+        toast({
+          title: "Assignment Required",
+          description: "Please assign this ticket to yourself before resolving it.",
+          variant: "destructive",
+        });
+        setStatus(ticket.status);
+        return;
+      }
     }
 
-    setResolutionError("");
-    setResolutionSummary("");
-    setResolutionImage(null);
-    setResolveCategory("");
-    setResolveCategoryError("");
-    setResolveDate(getInitialWorkingDateTime(new Date(), holidays));
-    setShowResolveDialog(true);
+    resetAndOpenResolveDialog();
   };
 
   const handleSubmitResolution = async () => {
     if (resolveDate) {
-      const validation = validateWorkingHoursDateTime(resolveDate, holidays);
+      const validation = validateWorkingHoursDateTime(resolveDate, holidays, isCocTicket(ticket));
       if (!validation.valid) {
         setResolutionError(validation.error || "Waktu penyelesaian tidak valid.");
         return;
@@ -670,16 +710,22 @@ export function useTicketActions({
       );
 
       if (updated) {
-        // Update category if changed
+        // Update category if changed (sertakan reason agar Admin override tidak ditolak backend)
         let final = updated;
         if (resolveCategory && resolveCategory !== updated.category) {
-          const catUpdated = await updateTicket(String(ticket.id), { category: resolveCategory });
+          const catUpdated = await updateTicket(String(ticket.id), {
+            category: resolveCategory,
+            reason: resolutionSummary.trim(),
+          });
           if (catUpdated) final = catUpdated;
         }
 
+        dialogSavedRef.current = true;
         setTicket(final);
         setStatus(final.status);
         setCategory(final.category);
+        setOutput(final.output || "");
+        setAssignedTo(final.assignedTo || "");
         setShowResolveDialog(false);
         setResolutionSummary("");
         setResolutionImage(null);
@@ -842,11 +888,16 @@ export function useTicketActions({
 
   const handleSaveResolvedAt = async () => {
     if (!editResolvedAtValue) return;
-    const validation = validateWorkingHoursDateTime(editResolvedAtValue, holidays);
+    const isCoc = isCocTicket(ticket);
+    const validation = validateWorkingHoursDateTime(editResolvedAtValue, holidays, isCoc);
     if (!validation.valid) {
       toast({
         title: "Waktu Tidak Valid",
-        description: validation.error || "Waktu penyelesaian harus di jam kerja (08:00 - 17:00 WIB, Senin - Jumat).",
+        description:
+          validation.error ||
+          (isCoc
+            ? "Waktu penyelesaian tidak boleh di masa depan."
+            : "Waktu penyelesaian harus di jam kerja (08:00 - 17:00 WIB, Senin - Jumat)."),
         variant: "destructive",
       });
       return;
@@ -889,6 +940,7 @@ export function useTicketActions({
     status, setStatus,
     priority, setPriority,
     category, setCategory,
+    output, setOutput,
     assignedTo, setAssignedTo,
     collaborators,
     collaboratorIds,
@@ -898,6 +950,7 @@ export function useTicketActions({
     handleClearNoteImage,
     resolutionSummary, setResolutionSummary,
     showResolveDialog, setShowResolveDialog,
+    handleResolveDialogChange,
     resolutionError,
     resolveDate, setResolveDate,
     resolutionImage, setResolutionImage,
@@ -947,6 +1000,7 @@ export function useTicketActions({
     handleStatusChange,
     handlePriorityChange,
     handleCategoryChange,
+    handleOutputChange,
     handleAssignedToChange,
     handleAddCollaborator,
     handleRemoveCollaborator,

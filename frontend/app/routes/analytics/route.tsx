@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useRevalidator, useSearchParams } from "react-router";
 import {
   BarChart,
   Bar,
@@ -17,9 +17,10 @@ import {
 } from "recharts";
 import { getTicketStats, getAllAgentsPerformance } from "~/services/ticket.service";
 import { usersApi } from "~/services/api.service";
-import { settingsApi, type Category, type Priority, type Status, type Department, type Team } from "~/services/settings.service";
+import { settingsApi, type Category, type Output, type Priority, type Status, type Department, type Team } from "~/services/settings.service";
 import { runWithRole } from "~/services/session.service";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
+import { filterCategoriesForTeam } from "~/utils/ticket-ui";
 import type { Route } from "./+types/route";
 import styles from "./style.module.css";
 
@@ -123,9 +124,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 
   // Fetch teams & master data
-  const [teamsRes, categoriesRes, prioritiesRes, statusesRes, departmentsRes] = await Promise.all([
+  const [teamsRes, categoriesRes, outputsRes, prioritiesRes, statusesRes, departmentsRes] = await Promise.all([
     settingsApi.getTeams(),
     settingsApi.getCategories(),
+    settingsApi.getOutputs(),
     settingsApi.getPriorities(),
     settingsApi.getStatuses(),
     settingsApi.getDepartments(),
@@ -167,7 +169,8 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   // Master hanya yang aktif (isActive !== false) — sama dengan aturan dropdown Tickets.
   // Status tambahan: hanya yang muncul di IT Helpdesk (bukan Development board).
-  const categories = ((categoriesRes.data?.data || []) as Category[]).filter((c) => c.isActive !== false);
+  const categories = filterCategoriesForTeam((categoriesRes.data?.data || []) as Category[], selectedTeamId);
+  const outputs = filterCategoriesForTeam((outputsRes.data?.data || []) as Output[], selectedTeamId);
   const priorities = ((prioritiesRes.data?.data || []) as Priority[]).filter((p) => p.isActive !== false);
   const statuses = ((statusesRes.data?.data || []) as Status[]).filter((s) => s.showOnItHelpdesk !== false);
   const departments = ((departmentsRes.data?.data || []) as Department[]).filter((d) => d.isActive !== false);
@@ -181,6 +184,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     statsAll,
     agentsPerformance,
     categories,
+    outputs,
     priorities,
     statuses,
     departments,
@@ -238,9 +242,10 @@ function Ledger({ rows, total }: { rows: { name: string; value: number; color: s
 }
 
 export default function Analytics({ loaderData }: Route.ComponentProps) {
-  const { stats, statsAll, agentsPerformance, categories, priorities, statuses, departments, range, start, end, teams, selectedTeamId, isAdmin } = loaderData;
+  const { stats, statsAll, agentsPerformance, categories, outputs, priorities, statuses, departments, range, start, end, teams, selectedTeamId, isAdmin } = loaderData;
   const [activeTab, setActiveTab] = useState<"overview" | "distribution" | "staff">("overview");
   const [params, setParams] = useSearchParams();
+  const revalidator = useRevalidator();
 
   useEffect(() => {
     const saved = getActiveTeamIdClient();
@@ -254,9 +259,19 @@ export default function Analytics({ loaderData }: Route.ComponentProps) {
 
   if (!stats) {
     return (
-      <div className="p-12 text-center text-slate-400" role="status" aria-live="polite">
-        <span className="sr-only">Memuat data analytics</span>
-        Loading analytics...
+      <div className="p-12 text-center text-slate-300 flex flex-col items-center gap-3" role="alert">
+        <p className="font-semibold text-base text-rose-300">Gagal memuat data analytics</p>
+        <p className="text-sm text-slate-400">
+          Server gagal mengembalikan statistik tiket. Pastikan backend berjalan dan migrasi database sudah terbaru.
+        </p>
+        <button
+          type="button"
+          onClick={() => revalidator.revalidate()}
+          disabled={revalidator.state === "loading"}
+          className="px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-60 cursor-pointer"
+        >
+          {revalidator.state === "loading" ? "Memuat..." : "Muat Ulang"}
+        </button>
       </div>
     );
   }
@@ -267,6 +282,7 @@ export default function Analytics({ loaderData }: Route.ComponentProps) {
       statsAll={statsAll || stats}
       agentsPerformance={agentsPerformance}
       categories={categories}
+      outputs={outputs}
       priorities={priorities}
       statuses={statuses}
       departments={departments}
@@ -309,12 +325,13 @@ export default function Analytics({ loaderData }: Route.ComponentProps) {
 }
 
 function AnalyticsBody({
-  stats, statsAll, agentsPerformance, categories, priorities, statuses, departments, activeTab, setActiveTab, range, rangeStart, rangeEnd, onRangeChange, teams, selectedTeamId, onTeamChange, isAdmin,
+  stats, statsAll, agentsPerformance, categories, outputs, priorities, statuses, departments, activeTab, setActiveTab, range, rangeStart, rangeEnd, onRangeChange, teams, selectedTeamId, onTeamChange, isAdmin,
 }: {
   stats: any;
   statsAll: any;
   agentsPerformance: any[];
   categories: Category[];
+  outputs: Output[];
   priorities: Priority[];
   statuses: Status[];
   departments: Department[];
@@ -431,6 +448,32 @@ function AnalyticsBody({
       .filter(([name]) => !activeNames.has(name.toLowerCase()))
       .sort((a, b) => Number(b[1]) - Number(a[1]));
   }, [statsAll.byCategory, categories]);
+
+  // Output: hanya output master yang aktif untuk tim terpilih (all-time).
+  // Nilai lama / lintas tim di luar master tampil sebagai catatan terpisah.
+  const outputData = useMemo(() => {
+    const byOutput = statsAll.byOutput || {};
+    const countByLower = new Map<string, number>(
+      Object.entries(byOutput).map(
+        ([k, v]): [string, number] => [k.toLowerCase(), Number(v) || 0]
+      )
+    );
+    return outputs
+      .map((o, index) => ({
+        name: o.name,
+        value: (countByLower.get(o.name.toLowerCase()) as number) || 0,
+        color: autoColor(index),
+      }))
+      .filter((o) => o.value > 0);
+  }, [statsAll.byOutput, outputs]);
+
+  const unlistedOutputs = useMemo(() => {
+    const byOutput = statsAll.byOutput || {};
+    const activeNames = new Set(outputs.map((o) => o.name.toLowerCase()));
+    return Object.entries(byOutput)
+      .filter(([name]) => !activeNames.has(name.toLowerCase()))
+      .sort((a, b) => Number(b[1]) - Number(a[1]));
+  }, [statsAll.byOutput, outputs]);
 
   // Department: sinkron master seperti Category — iterasi master departments
   // yang aktif (urutan stabil untuk warna), lookup hitungan case-insensitive.
@@ -550,6 +593,7 @@ function AnalyticsBody({
   ), [trendData]);
   const statusTotal = statusData.reduce((s, d) => s + d.value, 0);
   const categoryTotal = categoryData.reduce((s, d) => s + (d.value as number), 0);
+  const outputTotal = outputData.reduce((s, d) => s + (d.value as number), 0);
 
   return (
     <div className={styles.contentWrapper}>
@@ -908,6 +952,63 @@ function AnalyticsBody({
           </section>
 
           <section className={styles.panel}>
+            <div className={styles.panelHead}>
+              <div>
+                <h2 className={styles.panelTitle}>Outputs</h2>
+                <p className={styles.panelSub}>Share of active master outputs</p>
+              </div>
+            </div>
+            <div className={styles.donutWrap}>
+              <div className={styles.donut}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={outputData.length > 0 ? outputData : [{ name: "Empty", value: 1 }]}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={68}
+                      outerRadius={92}
+                      paddingAngle={outputData.length > 1 ? 3 : 0}
+                      cornerRadius={outputData.length > 0 ? 4 : 0}
+                      stroke="none"
+                      isAnimationActive={outputData.length > 0}
+                    >
+                      {outputData.length > 0 ? (
+                        outputData.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={entry.color} />
+                        ))
+                      ) : (
+                        <Cell fill="rgba(255, 255, 255, 0.06)" />
+                      )}
+                    </Pie>
+                    {outputData.length > 0 && <Tooltip content={<TrendTip />} />}
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className={styles.donutCenter}>
+                  <span className={styles.donutNum}>{outputTotal}</span>
+                  <span className={styles.donutLbl}>tickets</span>
+                </div>
+              </div>
+              {outputData.length > 0 ? (
+                <Ledger rows={outputData} total={outputTotal} />
+              ) : (
+                <p className={styles.note} style={{ marginTop: 0 }}>
+                  {outputs.length === 0
+                    ? "No active master outputs configured for this team yet."
+                    : "No tickets have an assigned output yet."}
+                </p>
+              )}
+            </div>
+            {unlistedOutputs.length > 0 && (
+              <p className={styles.note}>
+                {unlistedOutputs.reduce((sum, [, count]) => sum + (count as number), 0)} ticket(s) use outputs outside master data: {unlistedOutputs.map(([name, count]) => `${name} (${count})`).join(", ")}
+              </p>
+            )}
+          </section>
+
+          <section className={styles.panel} style={{ gridColumn: "1 / -1" }}>
             <div className={styles.panelHead}>
               <div>
                 <h2 className={styles.panelTitle}>Department demand</h2>

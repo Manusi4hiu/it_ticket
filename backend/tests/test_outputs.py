@@ -62,7 +62,9 @@ def check():
         assert by_name['Legacy']['isActive'] is False
         assert client.post('/api/settings/outputs', json={'name': 'X'}).status_code == 401
         assert client.post('/api/settings/outputs', json={'name': ''}, headers=auth).status_code == 400
+        assert client.post('/api/settings/outputs', json={'name': '   '}, headers=auth).status_code == 400
         assert client.post('/api/settings/outputs', json={'name': 'Infra Fix'}, headers=auth).status_code == 400
+        assert client.post('/api/settings/outputs', json={'name': ' infra fix '}, headers=auth).status_code == 400
         res = client.post('/api/settings/outputs', json={'name': 'New Out', 'description': 'd', 'teamId': 2}, headers=auth)
         assert res.status_code == 200 and res.json['data']['name'] == 'New Out', res.json
         new_id = res.json['data']['id']
@@ -71,6 +73,7 @@ def check():
         assert res.json['data']['isActive'] is False and res.json['data']['teamId'] is None
         assert client.put('/api/settings/outputs/999', json={'name': 'Z'}, headers=auth).status_code == 404
         assert client.put(f'/api/settings/outputs/{new_id}', json={'name': 'Infra Fix'}, headers=auth).status_code == 400
+        assert client.put(f'/api/settings/outputs/{new_id}', json={'name': 'INFRA FIX'}, headers=auth).status_code == 400
         assert client.delete('/api/settings/outputs/999', headers=auth).status_code == 404
         assert client.delete(f'/api/settings/outputs/{new_id}', headers=auth).status_code == 200
         print('PASS: CRUD /settings/outputs (auth admin, unik nama, team/global)')
@@ -107,7 +110,33 @@ def check():
         assert res.status_code == 400, res.json
         res = post(teamCode='COC', category='Graphic Design', output='Weekly Report', deadline='2099-12-01T12:30:00+07:00')
         assert res.status_code == 201 and res.json['ticket']['output'] == 'Weekly Report', res.json
+        coc_code = res.json['ticket']['ticketCode']
         print('PASS: scoping output per team (IT/COC) + global di kedua team')
+
+        # --- Tickets GET filter & search by output, PUT update output, and stats byOutput ---
+        f_res = client.get('/api/tickets?output=Infra+Fix', headers=auth)
+        assert f_res.status_code == 200 and f_res.json['total'] == 2, f_res.json
+        assert all(t['output'] == 'Infra Fix' for t in f_res.json['tickets'])
+
+        none_res = client.get('/api/tickets?output=none', headers=auth)
+        assert none_res.status_code == 200 and none_res.json['total'] == 2, none_res.json
+        assert all(t['output'] is None for t in none_res.json['tickets'])
+
+        s_res = client.get('/api/tickets?search=Infra', headers=auth)
+        assert s_res.status_code == 200 and s_res.json['total'] == 2, s_res.json
+
+        # Update output on COC ticket: cross-team IT output rejected, COC output & clear allowed
+        bad_put = client.put(f'/api/tickets/{coc_code}', json={'output': 'Infra Fix'}, headers=auth)
+        assert bad_put.status_code == 400 and 'Output' in bad_put.json['error'], bad_put.json
+        ok_put = client.put(f'/api/tickets/{coc_code}', json={'output': 'poster'}, headers=auth)
+        assert ok_put.status_code == 200 and ok_put.json['ticket']['output'] == 'Poster', ok_put.json
+        assert any('Output diganti' in n['content'] for n in ok_put.json['ticket']['notes'])
+        clr_put = client.put(f'/api/tickets/{coc_code}', json={'output': ''}, headers=auth)
+        assert clr_put.status_code == 200 and clr_put.json['ticket']['output'] is None, clr_put.json
+
+        stats_res = client.get('/api/tickets/stats', headers=auth)
+        assert stats_res.status_code == 200 and stats_res.json['stats']['byOutput']['Infra Fix'] == 2, stats_res.json
+        print('PASS: filter/search output, update/clear output dgn history, dan stats byOutput')
 
 
 if __name__ == '__main__':

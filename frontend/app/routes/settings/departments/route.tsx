@@ -38,10 +38,11 @@ export async function action({ request }: Route.ActionArgs) {
             const name = formData.get("name") as string;
             const code = formData.get("code") as string;
             const description = formData.get("description") as string;
+            const isActive = formData.get("isActive") === "true";
 
             if (!name) return Response.json({ error: "Department name is required" }, { status: 400 });
 
-            const response = await settingsApi.createDepartment({ name, code, description, isActive: true });
+            const response = await settingsApi.createDepartment({ name, code, description, isActive });
             if (!response.success) return Response.json({ error: response.error }, { status: 400 });
             return Response.json({ success: true }, { status: 200 });
         }
@@ -326,7 +327,6 @@ export default function DepartmentsSettings() {
                     <Form method="post" onSubmit={() => setIsDialogOpen(false)}>
                         <input type="hidden" name="intent" value={editingDepartment ? "update" : "create"} />
                         {editingDepartment && <input type="hidden" name="id" value={editingDepartment.id} />}
-                        {editingDepartment && <input type="hidden" name="isActive" value={String(editingDepartment.isActive)} />}
 
                     <div className={styles.modalContent}>
                         <div className={styles.formGrid}>
@@ -360,6 +360,19 @@ export default function DepartmentsSettings() {
                                     name="description"
                                     defaultValue={editingDepartment?.description}
                                 />
+                            </div>
+                            <div className={`${styles.formFullWidth}`} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                                <input
+                                    type="checkbox"
+                                    id="isActive"
+                                    name="isActive"
+                                    value="true"
+                                    defaultChecked={editingDepartment ? editingDepartment.isActive !== false : true}
+                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
+                                />
+                                <Label htmlFor="isActive" style={{ cursor: 'pointer', margin: 0, fontWeight: 500 }}>
+                                    Active Status
+                                </Label>
                             </div>
                         </div>
                     </div>
