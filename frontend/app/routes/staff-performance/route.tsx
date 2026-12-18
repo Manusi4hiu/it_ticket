@@ -129,9 +129,10 @@ export default function StaffPerformance({ loaderData }: Route.ComponentProps) {
 
   const currentTeam = (teams as Team[]).find((t) => String(t.id) === String(activeTeamId));
   const isCocSelected = currentTeam?.code === "COC";
+  const isManagement = session.userRole === "Management";
 
   const [activeTab, setActiveTab] = useState<"overview" | "analytics" | "leaderboard" | "break">("overview");
-  const visibleTabs = (["overview", "analytics", "leaderboard", ...(isCocSelected ? [] : (["break"] as const))] as const);
+  const visibleTabs = (["overview", "analytics", "leaderboard", ...(isCocSelected || isManagement ? [] : (["break"] as const))] as const);
   const [breakPeriod, setBreakPeriod] = useState<"daily" | "weekly" | "monthly">("daily");
   const [breakSummary, setBreakSummary] = useState<Array<{
     userId: number; userName: string; username: string; role: string;
@@ -152,7 +153,7 @@ export default function StaffPerformance({ loaderData }: Route.ComponentProps) {
   // Sub-page Break: ringkasan pemakaian vs sisa per staff + seluruh sesi log
   // (limit 200 = maks backend; list di-scroll di dalam container sendiri).
   useEffect(() => {
-    if (activeTab !== "break") return;
+    if (activeTab !== "break" || isManagement) return;
     let cancelled = false;
     setBreakLoading(true);
     setBreakError(null);
@@ -178,7 +179,7 @@ export default function StaffPerformance({ loaderData }: Route.ComponentProps) {
       .catch((e) => { if (!cancelled) setBreakError(e instanceof Error ? e.message : "Gagal memuat data break."); })
       .finally(() => { if (!cancelled) setBreakLoading(false); });
     return () => { cancelled = true; };
-  }, [activeTab, breakPeriod]);
+  }, [activeTab, breakPeriod, isManagement]);
 
   const formatBreakHM = (seconds: number) => {
     const s = Math.max(0, Math.round(seconds));
@@ -485,7 +486,7 @@ export default function StaffPerformance({ loaderData }: Route.ComponentProps) {
         </section>
       )}
 
-      {activeTab === "break" && (
+      {activeTab === "break" && !isManagement && (
         <div className={styles.fade}>
           <section className={styles.panel}>
             <div className={styles.panelHead}>
