@@ -78,18 +78,18 @@ export async function loader({ request }: Route.LoaderArgs) {
     settingsApi.getStatuses(),
     settingsApi.getCategories(),
     settingsApi.getPriorities(),
-    settingsApi.getTeams().catch(() => ({ success: false, data: [] })),
+    settingsApi.getTeams().catch(() => ({ success: false, data: { success: false, data: [] as any[] } })),
     settingsApi.getHolidays(),
   ]);
 
   return {
     session,
-    initialTickets: ticketsRes.tickets,
-    agents,
+    initialTickets: Array.isArray(ticketsRes.tickets) ? ticketsRes.tickets : [],
+    agents: Array.isArray(agents) ? agents : [],
     statuses: (statusesRes.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false),
     categories: categoriesRes.data?.data || [],
     priorities: (prioritiesRes.data?.data || []).filter((p: any) => p.isActive !== false),
-    teams: ((teamsRes as any)?.data || []) as any[],
+    teams: (teamsRes.data?.data || []) as any[],
     activeTeamId: teamIdParam || session.lastActiveTeamId || null,
     holidays: holidaysRes.data?.data || [],
   };
