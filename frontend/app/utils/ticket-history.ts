@@ -101,14 +101,15 @@ export function parseSystemNote(note: RawNote): HistoryEntry | null {
   }
 
   // 1b. Resolved: "Ticket resolved on <tanggal>" — tanpa reason (alasan di Resolution Summary).
-  //     Timestamp entry memakai note.createdAt (set backend = tanggal resolved custom).
+  //     Timestamp entry memakai note.createdAt (set backend = tanggal resolved custom);
+  //     tanggal UTC mentah di system note tidak ditampilkan (redundan dgn timestamp kiri).
   m = content.match(/Ticket resolved on\s*(.*?)<\/strong>/i);
   if (m) {
     return {
       id: note.id,
       kind: "status",
       label: "Tiket Diselesaikan (Resolved)",
-      detail: stripHtml(m[1]),
+      detail: undefined,
       reason: undefined, // sengaja tanpa alasan — sudah ada di Resolution Summary
       author: note.author,
       createdAt: note.createdAt,
