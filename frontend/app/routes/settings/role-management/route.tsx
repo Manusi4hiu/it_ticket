@@ -663,8 +663,9 @@ export default function RoleManagementSettings({
               Delete User
             </DialogTitle>
             <DialogDescription>
-              This action cannot be undone. The user will be permanently removed
-              from the system.
+              This action cannot be undone. Only users without work history
+              can be deleted — for users with ticket or activity history,
+              deactivate the account instead.
             </DialogDescription>
           </DialogHeader>
 

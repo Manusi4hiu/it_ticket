@@ -166,6 +166,28 @@ def create_app(config_name=None, config_overrides=None):
     def health_check():
         return {'status': 'healthy', 'message': 'IT Ticket Backend is running'}
 
+    # Error JSON global: kegagalan tak terduga di API membalas JSON
+    # {success:false, error:...} sesuai format error API yang sudah ada,
+    # bukan halaman HTML default Flask (penyebab toast frontend
+    # "Server returned 500 (Non-JSON)"). Flask tidak mencatat traceback
+    # untuk exception yang tertangani handler, jadi dicatat eksplisit di
+    # sini agar stack trace tetap ada di log server. Error HTTP (4xx/405
+    # dsb.) diteruskan ke perilaku bawaan tanpa diubah.
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(e):
+        from werkzeug.exceptions import HTTPException
+        if isinstance(e, HTTPException):
+            return e
+        app.logger.exception('Unhandled API error: %s', e)
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return jsonify({
+            'success': False,
+            'error': 'Terjadi kesalahan internal pada server. Silakan coba lagi.'
+        }), 500
+
     # Start annual holiday cron scheduler (runs once per year on Dec 31)
     try:
         from app.services.holiday_cron_service import start_holiday_cron_scheduler
