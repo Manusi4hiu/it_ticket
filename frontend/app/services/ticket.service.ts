@@ -245,6 +245,13 @@ export async function getTicketStats(personal: boolean = false, days?: number, o
     resolved: number;
     workedOn: number;
     pending: number;
+    badgeCounts?: {
+        all: number;
+        new: number;
+        progress: number;
+        done: number;
+        pending: number;
+    };
     sla: {
         breached: number;
         warning: number;
@@ -276,6 +283,13 @@ export async function getTicketStats(personal: boolean = false, days?: number, o
         resolved: number;
         workedOn: number;
         pending: number;
+        badgeCounts?: {
+            all: number;
+            new: number;
+            progress: number;
+            done: number;
+            pending: number;
+        };
         sla: {
             breached: number;
             warning: number;

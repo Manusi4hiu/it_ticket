@@ -1984,6 +1984,30 @@ class TicketService:
         total, resolved, open_count, cohort_q = _calculate_cohort_kpi(
             base_query, window_ok, window_start_utc, window_end_utc, done_status_names
         )
+
+        # Badge segmented halaman Tickets: snapshot SEMUA WAKTU atas scope yang
+        # sama persis dengan daftar (team + kategori non-Development), TANPA
+        # jendela — badge harus cocok dengan isi daftar di setiap tombol grup.
+        # Grup mengikuti filter_group master + infer nama; 'closed'/'completed'
+        # selalu grup done walau belum/tidak ada di master.
+        group_map = {}
+        for s in all_statuses:
+            group_map[str(s.name).strip().lower()] = (
+                s.filter_group or _infer_filter_group(s.name, s.is_default)
+            )
+        group_map['closed'] = 'done'
+        group_map['completed'] = 'done'
+        badge_counts = {'all': 0, 'new': 0, 'progress': 0, 'done': 0, 'pending': 0}
+        badge_rows = base_query.with_entities(
+            db.func.lower(Ticket.status), db.func.count(Ticket.id)
+        ).group_by(db.func.lower(Ticket.status)).all()
+        for status_name, count in badge_rows:
+            key = str(status_name or '').strip().lower()
+            group = group_map.get(key) or _infer_filter_group(key)
+            if group not in badge_counts:
+                group = 'progress'
+            badge_counts[group] += count
+            badge_counts['all'] += count
         
         # SLA stats (kohort jendela bila window_ok)
         sla_base = cohort_q if cohort_q is not None else base_query
@@ -2096,5 +2120,6 @@ class TicketService:
             'byPriority': by_priority,
             'byCategory': by_category,
             'byDepartment': by_department,
-            'trend': trend
+            'trend': trend,
+            'badgeCounts': badge_counts
         }
