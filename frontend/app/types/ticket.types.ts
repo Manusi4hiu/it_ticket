@@ -111,6 +111,15 @@ export interface TicketStats {
     resolved: number;
     workedOn: number;
     pending: number;
+    // Snapshot semua waktu untuk badge segmented halaman Tickets — scope sama
+    // dengan daftar (bukan kohort KPI berjendela seperti field di atas).
+    badgeCounts?: {
+        all: number;
+        new: number;
+        progress: number;
+        done: number;
+        pending: number;
+    };
     sla: TicketSLA;
     byPriority: Record<string, number>;
     byCategory: Record<string, number>;

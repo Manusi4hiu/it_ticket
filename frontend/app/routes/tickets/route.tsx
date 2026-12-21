@@ -106,6 +106,9 @@ export async function loader({ request }: Route.LoaderArgs) {
     agents,
     // Closed tetap di-hide dari halaman utama by design; status lain semua masuk
     statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
+    // Master status utuh (termasuk yang tersembunyi) untuk grouping segmented
+    // button — selaras cakupan hitungan badge backend.
+    allStatuses: (statusResponse.data?.data || []) as Status[],
     // Dropdown filter tersinkron master data: hanya yg Active (isActive !== false).
     categories: ((categoryResponse.data?.data || []) as Category[]).filter((c: any) => c.isActive !== false),
     priorities: ((priorityResponse.data?.data || []) as Priority[]).filter((p: any) => p.isActive !== false),
@@ -125,6 +128,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     totalTickets, 
     agents, 
     statuses, 
+    allStatuses,
     categories, 
     priorities,
     stats,
@@ -512,12 +516,24 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     const progressNames: string[] = [];
     const pendingNames: string[] = [];
 
-    statuses.forEach((s) => {
+    // Grup dari SEMUA master status (bukan hanya yang tampil di dropdown) —
+    // status tersembunyi (mis. Closed, showOnItHelpdesk=false) tetap masuk
+    // tombol grupnya supaya hasil filter cocok dengan hitungan badge.
+    allStatuses.forEach((s) => {
       const group = s.filterGroup || inferFilterGroup(s.name, s.isDefault);
       if (group === "new") newNames.push(s.name);
       else if (group === "done") doneNames.push(s.name);
       else if (group === "pending") pendingNames.push(s.name);
       else progressNames.push(s.name);
+    });
+
+    // closed/completed selalu grup done walau belum ada di master atau salah grup.
+    ["closed", "completed"].forEach((done) => {
+      for (const list of [newNames, progressNames, pendingNames]) {
+        const idx = list.findIndex((n) => n.toLowerCase() === done);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      if (!doneNames.some((n) => n.toLowerCase() === done)) doneNames.push(done);
     });
 
     return {
@@ -526,7 +542,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
       doneStatusNames: doneNames,
       pendingStatusNames: pendingNames,
     };
-  }, [statuses]);
+  }, [allStatuses]);
 
   // Segmented status buttons active state (multi-select chips):
   // tombol grup highlight selama SALAH SATU status grupnya ada di filter aktif.
@@ -587,8 +603,9 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
     if (current.length === 0) {
       handleFilterChange("status", "all");
     } else {
-      // Reconstruct with original casing for clean URL (API is case-insensitive anyway)
-      const correctCasing = statuses.filter(s => current.includes(s.name.toLowerCase())).map(s => s.name);
+      // Reconstruct with original casing for clean URL (API is case-insensitive anyway).
+      // Nama yang disembunyikan dari dropdown (mis. closed/completed) tetap dipertahankan.
+      const correctCasing = current.map(s => allStatuses.find(ms => ms.name.toLowerCase() === s)?.name || s);
       if (current.includes(SENTINEL_EMPTY)) correctCasing.push(SENTINEL_EMPTY);
       handleFilterChange("status", correctCasing.join(","));
     }
@@ -866,7 +883,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>ALL STATUS</span>
               <span className={styles.segmentedCount}>
-                {(stats?.new ?? 0) + (stats?.workedOn ?? 0) + (stats?.resolved ?? 0) + (stats?.pending ?? 0)}
+                {stats?.badgeCounts?.all ?? ((stats?.new ?? 0) + (stats?.workedOn ?? 0) + (stats?.resolved ?? 0) + (stats?.pending ?? 0))}
               </span>
             </button>
 
@@ -877,7 +894,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>NEW</span>
               <span className={styles.segmentedCount}>
-                {stats?.new ?? 0}
+                {stats?.badgeCounts?.new ?? stats?.new ?? 0}
               </span>
             </button>
 
@@ -888,7 +905,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>PROGRESS</span>
               <span className={styles.segmentedCount}>
-                {stats?.workedOn ?? 0}
+                {stats?.badgeCounts?.progress ?? stats?.workedOn ?? 0}
               </span>
             </button>
 
@@ -899,7 +916,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>DONE</span>
               <span className={styles.segmentedCount}>
-                {stats?.resolved ?? 0}
+                {stats?.badgeCounts?.done ?? stats?.resolved ?? 0}
               </span>
             </button>
 
@@ -910,7 +927,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>PENDING</span>
               <span className={styles.segmentedCount}>
-                {stats?.pending ?? 0}
+                {stats?.badgeCounts?.pending ?? stats?.pending ?? 0}
               </span>
             </button>
           </div>
