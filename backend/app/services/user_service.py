@@ -207,16 +207,84 @@ class UserService:
 
         if not current_user or current_user.role != 'Administrator':
             return False, 'Unauthorized. Admin only.', 403
-        
+
         if current_user.id == user_id:
             return False, 'Tidak bisa menghapus akun sendiri', 400
-        
+
         user = User.query.get(user_id)
         if not user:
             return False, 'User tidak ditemukan', 404
-        
-        db.session.delete(user)
-        db.session.commit()
+
+        # Riwayat kerja: semua FK ke users adalah NO ACTION, jadi hapus
+        # langsung selalu IntegrityError 500. User yang punya jejak kerja
+        # (tiket ditangani, catatan, log sistem, log break) TIDAK boleh
+        # dihapus permanen — tolak 409 dan arahkan menonaktifkan akun.
+        from app.models.ticket import TicketNote
+        from app.models.system_log import SystemLog
+        from app.models.master_data import BreakLog
+
+        history = [
+            (Ticket.query.filter_by(assigned_to_id=user.id).count(), 'tiket'),
+            (TicketNote.query.filter_by(author_id=user.id).count(), 'catatan tiket'),
+            (SystemLog.query.filter_by(user_id=user.id).count(), 'log sistem'),
+            (BreakLog.query.filter_by(user_id=user.id).count(), 'log break'),
+        ]
+        parts = [f'{count} {label}' for count, label in history if count > 0]
+        if parts:
+            summary = parts[0] if len(parts) == 1 else ', '.join(parts[:-1]) + ' dan ' + parts[-1]
+            return False, (
+                f'User memiliki {summary}, tidak bisa dihapus agar riwayat '
+                f'tetap utuh. Nonaktifkan saja akunnya.'
+            ), 409
+
+        # User tanpa riwayat: bersihkan relasi ringan dulu (semuanya FK
+        # NO ACTION ke users) lalu hapus — satu transaksi, gagal di tengah
+        # berarti rollback penuh, tidak ada penghapusan setengah.
+        from app.models.team import user_teams
+        from app.models.ticket import ticket_collaborators
+        from app.models.notification import Notification
+        from app.models.push_subscription import PushSubscription
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            db.session.execute(user_teams.delete().where(user_teams.c.user_id == user.id))
+            db.session.execute(
+                ticket_collaborators.delete().where(ticket_collaborators.c.user_id == user.id)
+            )
+            Notification.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+            PushSubscription.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+
+            # Catat audit penghapusan dalam transaksi yang sama (seperti
+            # delete_ticket) — pelakunya admin, targetnya user yang dihapus.
+            from app.utils.logging import log_activity
+            log_activity(
+                action="User Deleted",
+                details=f"User {user.full_name} ({user.username}) dihapus permanen",
+                user_id=current_user.id,
+                target_id=user.id,
+                metadata={
+                    'username': user.username,
+                    'full_name': user.full_name,
+                    'role': user.role,
+                },
+                auto_commit=False,
+            )
+
+            db.session.delete(user)
+            db.session.commit()
+        except IntegrityError:
+            # Ada relasi lain yang luput / riwayat baru tercatat di antara
+            # cek dan commit — tetap tolak dengan JSON 409, bukan 500.
+            db.session.rollback()
+            return False, (
+                'User tidak bisa dihapus karena masih terkait data lain. '
+                'Nonaktifkan saja akunnya.'
+            ), 409
+        except Exception:
+            # Biarkan error tak terduga naik ke handler global yang membalas
+            # JSON 500 — rollback dulu agar sesi tidak membawa transaksi kotor.
+            db.session.rollback()
+            raise
         return True, 'User berhasil dihapus', 200
 
     @staticmethod
