@@ -1026,3 +1026,24 @@
     font-size: 0.85rem;
   }
 }
+/* Submitter feedback history (staff view) */
+.feedbackStars {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 6px;
+}
+
+.feedbackStarFilled {
+  color: #fbbf24;
+}
+
+.feedbackStarEmpty {
+  color: rgba(255, 255, 255, 0.2);
+}
+
+.feedbackRatingText {
+  margin-left: 6px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}

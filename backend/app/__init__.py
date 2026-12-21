@@ -79,7 +79,7 @@ def create_app(config_name=None, config_overrides=None):
     })
 
     # Import models for migrations
-    from app.models import user, ticket, master_data, system_log, notification, push_subscription, team
+    from app.models import user, ticket, master_data, system_log, notification, push_subscription, team, ticket_feedback
 
     # Register blueprints
     from app.routes.auth import auth_bp
@@ -185,5 +185,13 @@ def create_app(config_name=None, config_overrides=None):
         start_break_auto_end_scheduler(app)
     except Exception as e:
         print(f"Warning: Failed to start break auto-end scheduler: {e}")
+
+    # Start feedback auto-close scheduler: tiket Resolved >24 jam tanpa
+    # respons submitter -> Closed otomatis (cek tiap menit).
+    try:
+        from app.services.feedback_service import start_feedback_autoclose_scheduler
+        start_feedback_autoclose_scheduler(app)
+    except Exception as e:
+        print(f"Warning: Failed to start feedback auto-close scheduler: {e}")
 
     return app

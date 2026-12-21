@@ -42,6 +42,7 @@ import { CategoryChangeDialog } from "./components/CategoryChangeDialog";
 import { PriorityChangeDialog } from "./components/PriorityChangeDialog";
 import { StaffProfileModal } from "./components/StaffProfileModal";
 import { PublicSidebar } from "./components/PublicSidebar";
+import { FeedbackHistory } from "./components/FeedbackHistory";
 import { useTicketActions } from "./hooks/use-ticket-actions";
 import type { TicketViewMode } from "./types";
 
@@ -233,7 +234,10 @@ export default function TicketDetail({ loaderData }: Route.ComponentProps) {
             />
 
             {!isPublic && (
-              <ActivityTimeline notes={ticket.notes} />
+              <>
+                <ActivityTimeline notes={ticket.notes} />
+                <FeedbackHistory feedbacks={ticket.feedbacks || []} />
+              </>
             )}
           </div>
 

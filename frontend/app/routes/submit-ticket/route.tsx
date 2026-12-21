@@ -407,7 +407,7 @@ export default function SubmitTicket({ actionData, loaderData }: Route.Component
                                                     style={{ width: '16px', height: '16px', accentColor: isGraphicDesign ? '#c9912f' : '#2563eb', cursor: 'pointer' }}
                                                 />
                                                 <Label htmlFor="receiveUpdates" style={{ cursor: 'pointer', fontSize: '13px', color: '#94a3b8', fontWeight: 'normal', margin: 0 }}>
-                                                    Receive updates and activities via email
+                                                    Receive updates and activities via email, including a feedback request when your ticket is resolved
                                                 </Label>
                                             </div>
                                         </div>

@@ -202,9 +202,14 @@ class EmailService:
             )
 
     @staticmethod
-    def send_ticket_resolved(ticket):
+    def send_ticket_resolved(ticket, satisfied_url=None, reopen_url=None):
         """
         Kirim email notifikasi ke submitter ketika tiket berstatus resolved.
+
+        Bila satisfied_url/reopen_url diberikan (feedback opt-in), email ini
+        sekaligus memuat permintaan feedback: dua tombol "Sudah Selesai" /
+        "Belum Selesai — Buka Lagi" dan keterangan auto-close 1 hari — satu
+        email saja, tidak ada email resolved terpisah.
         """
         if not ticket.submitter_email or not getattr(ticket, 'receive_updates', False):
             logger.debug(f"[Email] Ticket {ticket.ticket_code}: no submitter_email or opted out, skip.")
@@ -213,6 +218,7 @@ class EmailService:
         try:
             cfg = EmailService._get_config()
             tracking_url = f"{cfg['frontend_url']}/ticket/{ticket.ticket_code}"
+            has_feedback = bool(satisfied_url and reopen_url)
 
             safe_name = escape(ticket.submitter_name)
             safe_code = escape(ticket.ticket_code)
@@ -243,7 +249,35 @@ class EmailService:
                     img_src = f"{cfg['frontend_url']}{img_src}"
                 image_html = f'<div style="margin-top: 16px;"><p style="font-size:13px;color:#6b7280;margin-bottom:8px;">Lampiran Resolusi:</p><img src="{img_src}" style="max-width:100%;border-radius:6px;border:1px solid #e5e7eb;" alt="Resolution Image"/></div>'
 
-            subject = f"[{ticket.ticket_code}] Tiket IT Anda Telah Diselesaikan (Resolved)"
+            feedback_html = ""
+            if has_feedback:
+                feedback_html = f"""
+              <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;
+                          padding:20px;margin-top:24px;text-align:center;">
+                <p style="margin:0 0 16px;font-size:14px;color:#1e3a8a;font-weight:600;">
+                  Apakah masalah Anda sudah terselesaikan?
+                </p>
+                <a href="{satisfied_url}"
+                   style="display:inline-block;background:#10b981;color:#ffffff;
+                          text-decoration:none;padding:12px 24px;border-radius:6px;
+                          font-size:14px;font-weight:600;margin:0 8px 8px;">
+                  &#10003; Sudah Selesai
+                </a>
+                <a href="{reopen_url}"
+                   style="display:inline-block;background:#f59e0b;color:#ffffff;
+                          text-decoration:none;padding:12px 24px;border-radius:6px;
+                          font-size:14px;font-weight:600;margin:0 8px 8px;">
+                  &#8635; Belum Selesai &mdash; Buka Lagi
+                </a>
+                <p style="margin:12px 0 0;font-size:12px;color:#6b7280;line-height:1.5;">
+                  Tanpa respons dalam 1 hari (24 jam), tiket akan otomatis ditutup.
+                </p>
+              </div>"""
+
+            if has_feedback:
+                subject = f"[{ticket.ticket_code}] Tiket Anda telah diselesaikan \u2014 mohon feedback Anda"
+            else:
+                subject = f"[{ticket.ticket_code}] Tiket IT Anda Telah Diselesaikan (Resolved)"
 
             text_body = (
                 f"Halo {ticket.submitter_name},\n\n"
@@ -252,6 +286,15 @@ class EmailService:
                 f"  Judul      : {ticket.title}\n"
                 f"  Status     : {ticket.status}\n"
                 f"  Resolusi   : {ticket.resolution_summary or '-'}\n\n"
+            )
+            if has_feedback:
+                text_body += (
+                    f"Mohon konfirmasi penyelesaian tiket Anda:\n\n"
+                    f"  Sudah Selesai           : {satisfied_url}\n"
+                    f"  Belum Selesai - Buka Lagi: {reopen_url}\n\n"
+                    f"Tanpa respons dalam 1 hari (24 jam), tiket akan otomatis ditutup.\n\n"
+                )
+            text_body += (
                 f"Untuk melihat detail penyelesaian tiket, silakan kunjungi link berikut:\n"
                 f"{tracking_url}\n\n"
                 f"Terima kasih,\n"
@@ -315,8 +358,10 @@ class EmailService:
               </table>
               
               {image_html}
-              
+
               {history_html}
+
+              {feedback_html}
 
               <div style="text-align:center;margin-top:32px;margin-bottom:8px;">
                 <a href="{tracking_url}"
@@ -535,4 +580,150 @@ class EmailService:
         except Exception as e:
             logger.error(
                 f"[Email] Gagal kirim break notif tiket {ticket.ticket_code}: {e}"
+            )
+
+    @staticmethod
+    def send_ticket_reopened_to_assignee(ticket, reason):
+        """
+        Kirim email ke assignee bahwa tiket di-reopen oleh submitter via
+        halaman feedback. Hanya terkirim bila assignee punya alamat email
+        di data user-nya.
+        """
+        staff = getattr(ticket, 'assigned_user', None)
+        if not staff or not getattr(staff, 'email', None):
+            logger.debug(f"[Email] Ticket {ticket.ticket_code}: no assignee email, skip reopen notif.")
+            return
+
+        try:
+            cfg = EmailService._get_config()
+            tracking_url = f"{cfg['frontend_url']}/ticket/{ticket.ticket_code}"
+
+            safe_name = escape(staff.full_name or '')
+            safe_code = escape(ticket.ticket_code or '')
+            safe_title = escape(ticket.title or '')
+            safe_reason = escape(str(reason or '').strip() or '-')
+            safe_status = escape(ticket.status or '')
+
+            subject = f"[{ticket.ticket_code}] Tiket Dibuka Kembali oleh Requester"
+
+            text_body = (
+                f"Halo {staff.full_name},\n\n"
+                f"Tiket {ticket.ticket_code} ({ticket.title}) dibuka kembali oleh submitter "
+                f"karena penyelesaian dinilai belum selesai.\n\n"
+                f"  Status baru : {ticket.status}\n"
+                f"  Alasan      : {reason}\n\n"
+                f"SLA berjalan kembali dari sisa waktu sebelumnya. "
+                f"Mohon segera ditindaklanjuti.\n\n"
+                f"Lihat tiket: {tracking_url}\n\n"
+                f"\u2014 IT Support Aero Nusantara Indonesia\n"
+            )
+
+            html_body = f"""<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tiket Dibuka Kembali</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f6f9;font-family:Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f9;padding:32px 0;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0"
+               style="background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+          <tr>
+            <td style="background:#f59e0b;padding:28px 32px;">
+              <h1 style="margin:0;color:#ffffff;font-size:20px;font-weight:700;">
+                IT Support &mdash; ANI
+              </h1>
+              <p style="margin:6px 0 0;color:#fef3c7;font-size:13px;">
+                Tiket Dibuka Kembali oleh Requester
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px;">
+              <p style="margin:0 0 16px;font-size:15px;color:#374151;">
+                Halo <strong>{safe_name}</strong>,
+              </p>
+              <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">
+                Tiket yang Anda kerjakan dibuka kembali oleh submitter karena
+                penyelesaian dinilai belum selesai. SLA berjalan kembali dari
+                sisa waktu sebelumnya.
+              </p>
+              <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;
+                          padding:16px 20px;margin-bottom:24px;">
+                <p style="margin:0 0 4px;font-size:12px;color:#92400e;
+                           text-transform:uppercase;letter-spacing:0.05em;">Tiket</p>
+                <p style="margin:0;font-size:18px;font-weight:700;color:#b45309;">{safe_code}</p>
+                <p style="margin:6px 0 0;font-size:13px;color:#78350f;">{safe_title}</p>
+              </div>
+              <table width="100%" cellpadding="0" cellspacing="0"
+                     style="border-collapse:collapse;margin-bottom:24px;">
+                <tr>
+                  <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;
+                              font-size:13px;color:#6b7280;width:35%;">Status Baru</td>
+                  <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;
+                              font-size:13px;color:#111827;font-weight:500;">{safe_status}</td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 0;font-size:13px;color:#6b7280;vertical-align:top;">Alasan Reopen</td>
+                  <td style="padding:10px 0;font-size:13px;color:#111827;">{safe_reason}</td>
+                </tr>
+              </table>
+              <div style="text-align:center;margin-bottom:24px;">
+                <a href="{tracking_url}"
+                   style="display:inline-block;background:#f59e0b;color:#ffffff;
+                           text-decoration:none;padding:12px 28px;border-radius:6px;
+                           font-size:14px;font-weight:600;">
+                  Lihat Tiket &rarr;
+                </a>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f9fafb;padding:16px 32px;border-top:1px solid #e5e7eb;">
+              <p style="margin:0;font-size:12px;color:#9ca3af;text-align:center;">
+                Email ini dikirim otomatis oleh sistem IT Helpdesk &mdash; ANI.<br>
+                Harap tidak membalas email ini.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+            msg = MIMEMultipart('alternative')
+            msg['Subject'] = subject
+            msg['From']    = cfg['from']
+            msg['To']      = staff.email
+
+            msg.attach(MIMEText(text_body, 'plain', 'utf-8'))
+            msg.attach(MIMEText(html_body, 'html', 'utf-8'))
+
+            if cfg['use_tls']:
+                server = smtplib.SMTP(cfg['server'], cfg['port'], timeout=10)
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+            else:
+                server = smtplib.SMTP_SSL(cfg['server'], cfg['port'], timeout=10)
+
+            if cfg['username'] and cfg['password']:
+                server.login(cfg['username'], cfg['password'])
+
+            server.sendmail(cfg['from'], staff.email, msg.as_string())
+            server.quit()
+
+            logger.info(
+                f"[Email] Reopen notif tiket {ticket.ticket_code} "
+                f"terkirim ke {staff.email}"
+            )
+
+        except Exception as e:
+            logger.error(
+                f"[Email] Gagal kirim reopen notif tiket {ticket.ticket_code}: {e}"
             )

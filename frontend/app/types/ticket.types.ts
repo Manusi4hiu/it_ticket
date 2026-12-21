@@ -27,6 +27,22 @@ export interface TicketNote {
 }
 
 // ─────────────────────────────────────────────
+// Submitter Feedback (per siklus resolve)
+// ─────────────────────────────────────────────
+
+export interface TicketFeedback {
+    id: number;
+    ticketId: number;
+    status: 'pending' | 'satisfied' | 'reopened' | 'auto_closed' | string;
+    rating?: number;
+    comment?: string;
+    reopenReason?: string;
+    resolvedAtSnapshot?: Date;
+    submittedAt?: Date;
+    createdAt?: Date;
+}
+
+// ─────────────────────────────────────────────
 // Ticket
 // ─────────────────────────────────────────────
 
@@ -66,6 +82,7 @@ export interface Ticket {
     createdAt: Date;
     updatedAt: Date;
     notes: TicketNote[];
+    feedbacks?: TicketFeedback[];
     hasStaffAccess?: boolean;
 }
 

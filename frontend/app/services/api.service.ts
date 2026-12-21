@@ -410,6 +410,35 @@ export const ticketsApi = {
         });
     },
 
+    // Public submitter feedback (link dari email resolved) — tanpa auth.
+    getFeedback: async (id: string, token: string, action?: string) => {
+        const params = new URLSearchParams({ token });
+        if (action) params.set('action', action);
+        return apiRequest<{
+            success: boolean;
+            action?: 'satisfied' | 'reopen';
+            feedbackStatus?: string;
+            ticket?: {
+                ticketCode: string;
+                title: string;
+                resolutionSummary?: string | null;
+                status: string;
+            };
+        }>(`/tickets/${id}/feedback?${params.toString()}`);
+    },
+
+    submitFeedback: async (id: string, payload: {
+        token: string;
+        action: 'satisfied' | 'reopen';
+        rating?: number | null;
+        comment?: string;
+        reason?: string;
+    }) =>
+        apiRequest<{ success: boolean; message?: string }>(`/tickets/${id}/feedback`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        }),
+
     getStats: async (personal: boolean = false, days?: number, opts?: { start?: string; end?: string; teamId?: string | number }) => {
         const params = new URLSearchParams();
         if (personal) params.set("personal", "true");

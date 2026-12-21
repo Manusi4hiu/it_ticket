@@ -43,6 +43,7 @@ def _is_system_note_content(content):
         '<strong>otomatis di-assign',
         '<strong>tiket di-reopen',
         '<strong>ticket reopened',
+        '<strong>ticket auto-closed',
     )
     return any(marker in text for marker in system_markers)
 
@@ -81,6 +82,7 @@ def is_system_note_content(content):
         'otomatis di-assign',
         'tiket di-reopen',
         'ticket reopened',
+        'ticket auto-closed',
     ]
     return any(marker in text for marker in system_markers)
 
@@ -308,7 +310,10 @@ def get_ticket(ticket_id):
     ticket_data = ticket.to_dict()
     ticket_data['hasStaffAccess'] = has_staff_access
 
-    if not has_staff_access:
+    if has_staff_access:
+        # Riwayat feedback submitter (rating/komentar/alasan reopen) — staff only
+        ticket_data['feedbacks'] = [f.to_dict() for f in ticket.feedbacks]
+    else:
         # Hide internal staff chat notes while preserving public notes and system audit history
         if 'notes' in ticket_data:
             ticket_data['notes'] = [
@@ -641,3 +646,138 @@ def get_ticket_stats():
         'success': True,
         'stats': stats
     }), 200
+
+
+# ─────────────────────────────────────────────
+# Feedback publik submitter (link dari email resolved)
+# ─────────────────────────────────────────────
+
+def _feedback_ticket_lookup(ticket_id):
+    """Lookup tiket untuk jalur feedback publik — ticket_code saja (bukan
+    numeric ID, anti-enumerasi seperti get_ticket publik)."""
+    clean_id = _clean_ticket_lookup_id(ticket_id)
+    if not clean_id or clean_id.isdigit():
+        return None
+    return Ticket.query.filter(Ticket.ticket_code.ilike(clean_id)).first()
+
+
+def _feedback_token_error(feedback):
+    """Map status token ke (response, http_code). None bila token usable."""
+    from app.services import feedback_service
+    classification = feedback_service.classify_feedback(feedback)
+    if classification == 'invalid':
+        return (jsonify({'success': False, 'error': 'Link feedback tidak valid.'}), 404)
+    if classification == 'used':
+        return (jsonify({
+            'success': False,
+            'error': 'Feedback untuk penyelesaian ini sudah pernah dikirim.',
+            'feedbackStatus': feedback.status,
+        }), 409)
+    if classification == 'expired':
+        return (jsonify({
+            'success': False,
+            'error': 'Link feedback sudah kedaluwarsa — tiket telah ditutup otomatis '
+                     'atau masa konfirmasi berakhir.',
+        }), 410)
+    return None
+
+
+@tickets_bp.route('/<ticket_id>/feedback', methods=['GET'])
+def get_ticket_feedback(ticket_id):
+    """Validasi token feedback — READ ONLY.
+
+    Endpoint ini TIDAK mengubah state apapun (scanner/prefetch klien email
+    membuka link otomatis); mutasi hanya lewat POST konfirmasi dari halaman.
+    Response hanya memuat data minimal tiket, bukan data internal.
+    """
+    from app.services import feedback_service
+
+    ticket = _feedback_ticket_lookup(ticket_id)
+    if not ticket:
+        return jsonify({'success': False, 'error': 'Ticket tidak ditemukan'}), 404
+
+    token = str(request.args.get('token') or '').strip()
+    feedback = feedback_service.find_feedback_by_token(ticket, token)
+    err = _feedback_token_error(feedback)
+    if err:
+        return err
+
+    action = str(request.args.get('action') or 'satisfied').strip().lower()
+    if action not in ('satisfied', 'reopen'):
+        action = 'satisfied'
+
+    return jsonify({
+        'success': True,
+        'action': action,
+        'feedbackStatus': 'pending',
+        'ticket': {
+            'ticketCode': ticket.ticket_code,
+            'title': ticket.title,
+            'resolutionSummary': ticket.resolution_summary,
+            'status': ticket.status,
+        },
+    }), 200
+
+
+@tickets_bp.route('/<ticket_id>/feedback', methods=['POST'])
+def submit_ticket_feedback(ticket_id):
+    """Konfirmasi feedback submitter: satisfied (rating wajib) | reopen (alasan wajib)."""
+    from app.services import feedback_service
+
+    ticket = _feedback_ticket_lookup(ticket_id)
+    if not ticket:
+        return jsonify({'success': False, 'error': 'Ticket tidak ditemukan'}), 404
+
+    data = request.get_json(silent=True) or {}
+    token = str(data.get('token') or '').strip()
+    feedback = feedback_service.find_feedback_by_token(ticket, token)
+    err = _feedback_token_error(feedback)
+    if err:
+        return err
+
+    # Tiket harus masih menunggu feedback (boleh jadi staff sudah menutup/
+    # membuka ulang manual sementara token masih pending).
+    if not feedback_service.ticket_awaits_feedback(ticket):
+        return jsonify({
+            'success': False,
+            'error': 'Tiket ini sudah tidak menunggu konfirmasi feedback.',
+        }), 409
+
+    action = str(data.get('action') or '').strip().lower()
+    rating = data.get('rating')
+    comment = data.get('comment')
+
+    if action == 'satisfied':
+        try:
+            rating_val = int(rating)
+            if rating_val < 1 or rating_val > 5:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'Rating bintang 1-5 wajib diisi.'}), 400
+        try:
+            feedback_service.submit_satisfied(ticket, feedback, rating_val, comment)
+        except Exception as e:
+            db.session.rollback()
+            return jsonify({'success': False, 'error': f'Gagal menyimpan feedback: {e}'}), 500
+        return jsonify({'success': True, 'message': 'Terima kasih! Tiket Anda telah ditutup.'}), 200
+
+    if action == 'reopen':
+        reason = data.get('reason') or data.get('reopenReason')
+        if not reason or not str(reason).strip():
+            return jsonify({'success': False, 'error': 'Alasan membuka kembali tiket wajib diisi.'}), 400
+        rating_val = None
+        if rating is not None and str(rating).strip() != '':
+            try:
+                rating_val = int(rating)
+                if rating_val < 1 or rating_val > 5:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'error': 'Rating harus berupa angka 1-5.'}), 400
+        try:
+            feedback_service.submit_reopen(ticket, feedback, reason, rating_val, comment)
+        except Exception as e:
+            db.session.rollback()
+            return jsonify({'success': False, 'error': f'Gagal membuka kembali tiket: {e}'}), 500
+        return jsonify({'success': True, 'message': 'Tiket dibuka kembali dan akan ditindaklanjuti.'}), 200
+
+    return jsonify({'success': False, 'error': 'Aksi feedback tidak dikenal.'}), 400

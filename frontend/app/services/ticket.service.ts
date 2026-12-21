@@ -8,11 +8,11 @@
  */
 
 import { ticketsApi, usersApi, setAuthToken } from './api.service';
-import type { Ticket, TicketNote, SLAStatus } from '~/types/ticket.types';
+import type { Ticket, TicketNote, TicketFeedback, SLAStatus } from '~/types/ticket.types';
 import type { Agent } from '~/types/user.types';
 
 // ── Backward-compat re-exports (routes import these from service) ──
-export type { Ticket, TicketNote, Agent, SLAStatus };
+export type { Ticket, TicketNote, TicketFeedback, Agent, SLAStatus };
 
 // ─────────────────────────────────────────────
 // Mapper: raw API record → domain Ticket
@@ -61,6 +61,17 @@ function mapApiTicket(apiTicket: Record<string, unknown>): Ticket {
         })),
         resolutionSummary: apiTicket.resolutionSummary as string | undefined,
         resolutionImageUrl: apiTicket.resolutionImageUrl as string | undefined,
+        feedbacks: ((apiTicket.feedbacks as Array<Record<string, unknown>>) || []).map(f => ({
+            id: f.id as number,
+            ticketId: f.ticketId as number,
+            status: f.status as string,
+            rating: f.rating as number | undefined,
+            comment: f.comment as string | undefined,
+            reopenReason: f.reopenReason as string | undefined,
+            resolvedAtSnapshot: f.resolvedAtSnapshot ? new Date(f.resolvedAtSnapshot as string) : undefined,
+            submittedAt: f.submittedAt ? new Date(f.submittedAt as string) : undefined,
+            createdAt: f.createdAt ? new Date(f.createdAt as string) : undefined,
+        })),
         hasStaffAccess: typeof apiTicket.hasStaffAccess === 'boolean' ? apiTicket.hasStaffAccess : undefined,
     };
 }
@@ -305,3 +316,73 @@ export async function getAllAgentsPerformance(opts?: { start?: string; end?: str
     return response.data.performance;
 }
 
+
+// ─────────────────────────────────────────────
+// Public submitter feedback (link dari email resolved)
+// ─────────────────────────────────────────────
+
+export interface TicketFeedbackInfo {
+    ticketCode: string;
+    title: string;
+    resolutionSummary?: string;
+    status: string;
+}
+
+export interface TicketFeedbackLookup {
+    ok: boolean;
+    /** HTTP status dari backend: 404 invalid, 409 used, 410 expired */
+    httpStatus?: number;
+    error?: string;
+    action?: 'satisfied' | 'reopen';
+    ticket?: TicketFeedbackInfo;
+}
+
+/** Validasi token feedback — read-only, tidak mengubah state apapun. */
+export async function getTicketFeedbackInfo(
+    ticketCode: string,
+    token: string,
+    action?: string,
+): Promise<TicketFeedbackLookup> {
+    const response = await ticketsApi.getFeedback(ticketCode, token, action);
+    if (!response.success || !response.data) {
+        return { ok: false, httpStatus: response.status, error: response.error };
+    }
+    const data = response.data;
+    return {
+        ok: true,
+        httpStatus: response.status,
+        action: data.action === 'reopen' ? 'reopen' : 'satisfied',
+        ticket: data.ticket
+            ? {
+                ticketCode: data.ticket.ticketCode,
+                title: data.ticket.title,
+                resolutionSummary: data.ticket.resolutionSummary ?? undefined,
+                status: data.ticket.status,
+            }
+            : undefined,
+    };
+}
+
+export interface TicketFeedbackSubmitResult {
+    ok: boolean;
+    httpStatus?: number;
+    error?: string;
+    message?: string;
+}
+
+export async function submitTicketFeedback(
+    ticketCode: string,
+    payload: {
+        token: string;
+        action: 'satisfied' | 'reopen';
+        rating?: number | null;
+        comment?: string;
+        reason?: string;
+    },
+): Promise<TicketFeedbackSubmitResult> {
+    const response = await ticketsApi.submitFeedback(ticketCode, payload);
+    if (!response.success) {
+        return { ok: false, httpStatus: response.status, error: response.error };
+    }
+    return { ok: true, httpStatus: response.status, message: response.data?.message };
+}

@@ -10,6 +10,7 @@ export default [
     route("staff-performance", "routes/staff-performance/route.tsx"),
     route("analytics", "routes/analytics/route.tsx"),
     route("ticket/:id", "routes/ticket.$id/route.tsx"),
+    route("ticket/:id/feedback", "routes/ticket.$id.feedback/route.tsx"),
     route("dev-dashboard", "routes/dev-dashboard/route.tsx"),
     route("profile/:staffId", "routes/profile.$staffId/route.tsx"),
     route("submit-ticket", "routes/submit-ticket/route.tsx"),

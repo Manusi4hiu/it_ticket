@@ -202,7 +202,8 @@ class TicketService:
 
     @staticmethod
     def _status_pauses_sla(status_obj):
-        """True bila status menghentikan SLA: flag pauses_sla ATAU grup 'pending'.
+        """True bila status menghentikan SLA: flag pauses_sla ATAU grup 'pending'
+        ATAU status 'resolved' (masa menunggu feedback submitter tidak memakan SLA).
 
         Status pending (hold/wait/pending) otomatis pause walau checkbox
         'Pause SLA' belum dicentang di Settings, agar tiket yang di-resolve
@@ -211,6 +212,8 @@ class TicketService:
         if not status_obj:
             return False
         if getattr(status_obj, 'pauses_sla', False):
+            return True
+        if str(status_obj.name).strip().lower() == 'resolved':
             return True
         from app.services.master_data_service import _infer_filter_group
         group = status_obj.filter_group or _infer_filter_group(status_obj.name, status_obj.is_default)
@@ -1076,6 +1079,10 @@ class TicketService:
                     ticket.resolved_at = TicketService.validate_resolved_at_working_hours(
                         datetime.now(timezone.utc)
                     )
+                if status.lower() == 'resolved' and ticket.resolved_at:
+                    # SLA membeku di momen resolved — sisa SLA saat reopen =
+                    # sisa saat tiket di-resolve.
+                    ticket.sla_paused_at = ticket.resolved_at
                 # Auto-mark unread SLA & Deadline notifications as read saat tiket selesai
                 try:
                     from app.models.notification import Notification
@@ -1343,6 +1350,23 @@ class TicketService:
             taken_at=ticket.taken_at
         )
         db.session.commit()
+
+        # Transisi masuk Resolved via PUT -> feedback pending + email gabungan.
+        if status_really_changed and str(ticket.status).strip().lower() == 'resolved':
+            try:
+                from app.services import feedback_service
+                feedback_service.notify_ticket_resolved(ticket)
+            except Exception as e:
+                print(f"Failed to send resolved feedback email: {e}")
+
+        # Transisi keluar Resolved -> feedback pending ditutup.
+        if old_status_name.lower() == 'resolved' and str(ticket.status).strip().lower() != 'resolved':
+            try:
+                from app.services import feedback_service
+                feedback_service.mark_pending_feedback_auto_closed(ticket)
+                db.session.commit()
+            except Exception:
+                pass
 
         # ── Notifikasi Admin Override (best-effort, tidak memblokir update):
         # - assignee berubah: alasan dikirim ke pemilik LAMA + assignee BARU
@@ -1764,6 +1788,10 @@ class TicketService:
                 ticket.resolution_summary = resolution_summary
             if resolution_image_url:
                 ticket.resolution_image_url = resolution_image_url
+            if ticket.resolved_at:
+                # SLA membeku di momen resolved (bukan saat transisi diproses),
+                # sehingga sisa SLA saat reopen = sisa saat tiket di-resolve.
+                ticket.sla_paused_at = ticket.resolved_at
 
 
         # Auto-assign: tiap perubahan status ke non-New berarti aktor mengambil
@@ -1811,12 +1839,21 @@ class TicketService:
         db.session.commit()
 
         if status.lower() == 'resolved' and old_status_name_snap.lower() != 'resolved':
-            if ticket.receive_updates and ticket.submitter_email:
-                try:
-                    from app.services.email_service import EmailService
-                    EmailService.send_ticket_resolved(ticket)
-                except Exception as e:
-                    print(f"Failed to send resolved email: {e}")
+            try:
+                from app.services import feedback_service
+                feedback_service.notify_ticket_resolved(ticket)
+            except Exception as e:
+                print(f"Failed to send resolved feedback email: {e}")
+
+        # Transisi keluar Resolved (mis. staff menutup manual tanpa menunggu
+        # feedback, atau me-reopen lewat dropdown): feedback pending ditutup.
+        if old_status_name_snap.lower() == 'resolved' and status.lower() != 'resolved':
+            try:
+                from app.services import feedback_service
+                feedback_service.mark_pending_feedback_auto_closed(ticket)
+                db.session.commit()
+            except Exception:
+                pass
 
         if str(status).strip().lower() in ('resolved', 'closed', 'completed'):
             try:
