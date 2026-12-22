@@ -1,3 +1,6 @@
+import html
+import unicodedata
+
 import bleach
 
 # Tags allowed in note content (system-generated status change notes use HTML)
@@ -14,23 +17,27 @@ def sanitize_html(text, allowed_tags=None):
     so formatting like <p><strong>Status changed from ...</strong></p> is preserved.
 
     User input (titles, descriptions, user-written notes) uses the default
-    allowed_tags=None → all HTML is stripped.
+    allowed_tags=None → all HTML is stripped, and the result is plain text:
+    bleach's entity escaping (&amp;, &#39;, ...) is reversed with
+    html.unescape so the stored value contains the real characters (&, '),
+    not HTML entities. Callers that need HTML-safe output must escape at the
+    insertion point (e.g. email templates use html.escape).
     """
     if text is None:
         return None
     if not isinstance(text, str):
         return text
-    import unicodedata
     try:
         # Normalize multibyte
         text = unicodedata.normalize('NFKC', text)
-        tags_to_use = allowed_tags if allowed_tags is not None else ALLOWED_TAGS_USER
-        cleaned = bleach.clean(text, tags=tags_to_use, strip=True)
-        return cleaned
+        if allowed_tags:
+            return bleach.clean(text, tags=allowed_tags, strip=True)
+        cleaned = bleach.clean(text, tags=ALLOWED_TAGS_USER, strip=True)
+        return html.unescape(cleaned)
     except Exception:
         # Fallback: strip all tags safely
         try:
-            return bleach.clean(text, tags=set(), strip=True)
+            return html.unescape(bleach.clean(text, tags=set(), strip=True))
         except Exception:
             return ""
 
