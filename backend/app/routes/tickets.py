@@ -345,7 +345,9 @@ def create_ticket():
     if not data:
         return jsonify({'success': False, 'error': 'No data provided'}), 400
     
-    required_fields = ['title', 'description', 'category', 'submitterName']
+    # category tidak wajib di sini: tiket IT dibuat Uncategorized (IT yang
+    # menentukan saat resolve); kewajiban category COC ditegakkan service.
+    required_fields = ['title', 'description', 'submitterName']
     for field in required_fields:
         if field not in data or not str(data[field]).strip():
             return jsonify({'success': False, 'error': f'{field} diperlukan'}), 400
