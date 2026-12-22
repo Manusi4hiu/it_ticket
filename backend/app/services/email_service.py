@@ -234,10 +234,11 @@ class EmailService:
                 for note in public_notes:
                     author_name = note.author.full_name if note.author else "Sistem"
                     note_time = note.created_at.strftime('%d %b %Y %H:%M') if note.created_at else ""
-                    # note.content may contain HTML, but since it's from editor, we might need to trust it or strip. Assuming it's safe.
+                    # Public notes are user-written plain text (HTML stripped at
+                    # write time) — escape before embedding in the HTML email.
                     history_html += f'<div style="margin-bottom: 12px; padding: 12px; background: #f9fafb; border-radius: 6px; font-size: 13px;">'
                     history_html += f'<div style="color: #6b7280; font-size: 11px; margin-bottom: 4px;"><strong>{escape(author_name)}</strong> &bull; {escape(note_time)}</div>'
-                    history_html += f'<div style="color: #374151;">{note.content}</div>'
+                    history_html += f'<div style="color: #374151;">{escape(note.content or "")}</div>'
                     history_html += f'</div>'
                 history_html += '</div>'
 

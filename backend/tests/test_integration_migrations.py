@@ -35,7 +35,7 @@ def check():
     pg_ctl = str(Path(initdb).with_name('pg_ctl'))
     config = Config()
     config.set_main_option('script_location', str(ROOT / 'backend/migrations'))
-    assert ScriptDirectory.from_config(config).get_heads() == ['p0d1e2f3a4b5']
+    assert ScriptDirectory.from_config(config).get_heads() == ['q1e2f3a4b5c6']
     with tempfile.TemporaryDirectory(prefix='it-ticket-pg-') as folder:
         temp = Path(folder)
         data = temp / 'data'
@@ -108,7 +108,7 @@ with app.app_context():
                         assert 'team_id' in {c['name'] for c in inspector.get_columns(table)}
                     assert inspector.has_table('outputs')
                     assert 'output' in {c['name'] for c in inspector.get_columns('tickets')}
-                    assert db.session.execute(sa.text('SELECT version_num FROM alembic_version')).scalars().all() == ['p0d1e2f3a4b5']
+                    assert db.session.execute(sa.text('SELECT version_num FROM alembic_version')).scalars().all() == ['q1e2f3a4b5c6']
                     if ref:
                         assert db.session.execute(sa.text('SELECT full_name FROM users WHERE id=900')).scalar() == 'Preserve Me'
                         codes = db.session.execute(sa.text('SELECT code FROM teams JOIN user_teams ON teams.id=team_id WHERE user_id=900')).scalars().all()

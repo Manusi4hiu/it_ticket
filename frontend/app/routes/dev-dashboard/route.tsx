@@ -1071,10 +1071,9 @@ export default function DevDashboard() {
 
                   <div className={styles.descBox}>
                     <h5 className={styles.metaTitle}>Description</h5>
-                    <div
-                      className={styles.descContent}
-                      dangerouslySetInnerHTML={{ __html: selectedTicket.description }}
-                    />
+                    <div className={styles.descContent}>
+                      {selectedTicket.description}
+                    </div>
                   </div>
 
                   <div className={styles.assignBox}>
@@ -1140,7 +1139,7 @@ export default function DevDashboard() {
                               {new Date(note.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </span>
                           </div>
-                          <div className={styles.noteBody} dangerouslySetInnerHTML={{ __html: note.content }} />
+                          <div className={styles.noteBody}>{note.content}</div>
                           {note.isInternal && (
                             <span className={styles.internalBadge}>Developer Only</span>
                           )}

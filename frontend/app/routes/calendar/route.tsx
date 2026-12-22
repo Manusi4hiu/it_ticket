@@ -63,6 +63,7 @@ import { ReasonDialog } from "~/routes/ticket.$id/components/ReasonDialog";
 
 import { ResolveDialog } from "~/routes/ticket.$id/components/ResolveDialog";
 import { isWorkingDay, validateWorkingHoursDateTime, getInitialWorkingDateTime, getSpecialHoliday } from "~/utils/date";
+import { isSystemNote } from "~/utils/ticket-history";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
 import styles from "./style.module.css";
 
@@ -1478,7 +1479,11 @@ export default function TicketCalendar() {
                               </span>
                             </div>
 
-                            <div className={styles.noteContent} dangerouslySetInnerHTML={{ __html: note.content }} />
+                            {isSystemNote(note.content) ? (
+                              <div className={styles.noteContent} dangerouslySetInnerHTML={{ __html: note.content }} />
+                            ) : (
+                              <div className={styles.noteContent}>{note.content}</div>
+                            )}
                           </div>
                         ))
                       ) : (
