@@ -630,14 +630,21 @@ class TicketService:
         priority = (data.get('priority') or 'medium').strip().lower()
         if priority not in TicketService._active_priority_names():
             priority = 'medium'
-        category = (data.get('category') or 'Other').strip()
+        category = (data.get('category') or '').strip()
 
         # 6b. Team pemilik ticket (workspace tujuan). Default IT bila kosong.
         team = TicketService._resolve_team(data)
-        category_obj = Category.query.filter(db.func.lower(Category.name) == category.lower()).first()
-        if not category_obj or not category_obj.is_active or category_obj.team_id not in (None, team.id):
-            raise ValueError("Category tidak tersedia untuk team ini")
-        category = category_obj.name
+        if not category or category.lower() == 'uncategorized':
+            # Kategori IT ditentukan IT saat resolve; form request IT tidak
+            # lagi meminta category. COC tetap wajib memilih kategori desain.
+            if (team.code or '').upper() != 'IT':
+                raise ValueError("Category wajib dipilih untuk team ini")
+            category = 'Uncategorized'
+        else:
+            category_obj = Category.query.filter(db.func.lower(Category.name) == category.lower()).first()
+            if not category_obj or not category_obj.is_active or category_obj.team_id not in (None, team.id):
+                raise ValueError("Category tidak tersedia untuk team ini")
+            category = category_obj.name
 
         # 6c. Output (opsional) — bila dikirim, wajib cocok master Output AKTIF
         # milik team tiket ATAU global (NULL), sama seperti pola category.

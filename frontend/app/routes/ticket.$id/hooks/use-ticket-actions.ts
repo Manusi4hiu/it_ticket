@@ -635,7 +635,13 @@ export function useTicketActions({
     setResolutionError("");
     setResolutionSummary("");
     setResolutionImage(null);
-    setResolveCategory("");
+    // Prefill kategori tiket bila sudah ditentukan; tiket IT baru masih
+    // "Uncategorized" sehingga IT wajib memilihnya di dialog ini.
+    setResolveCategory(
+      ticket.category && ticket.category.toLowerCase() !== "uncategorized"
+        ? ticket.category
+        : ""
+    );
     setResolveCategoryError("");
     setResolveDate(getInitialWorkingDateTime(new Date(), holidays));
     setShowResolveDialog(true);
@@ -651,6 +657,10 @@ export function useTicketActions({
     }
     if (!resolutionSummary.trim()) {
       setResolutionError("Resolution summary is required");
+      return;
+    }
+    if (!resolveCategory) {
+      setResolveCategoryError("Category wajib dipilih sebelum resolve");
       return;
     }
 

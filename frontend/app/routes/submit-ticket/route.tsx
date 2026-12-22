@@ -481,6 +481,8 @@ export default function SubmitTicket({ actionData, loaderData }: Route.Component
                                     )}
 
                                     <div className={styles.formGrid}>
+                                        {/* Category hanya untuk COC: kategori IT ditentukan IT saat resolve */}
+                                        {isGraphicDesign && (
                                         <div className={styles.formGroup}>
                                             <Label htmlFor="category" className={styles.label}>
                                                 <Tag size={14} />
@@ -488,7 +490,7 @@ export default function SubmitTicket({ actionData, loaderData }: Route.Component
                                             </Label>
                                             <Select name="category" required>
                                                 <SelectTrigger className={styles.select}>
-                                                    <SelectValue placeholder={isGraphicDesign ? "Select Design Category" : "Select IT Category"} />
+                                                    <SelectValue placeholder="Select Design Category" />
                                                 </SelectTrigger>
                                                 <SelectContent>
                                                     {categories.map((c) => (
@@ -499,6 +501,7 @@ export default function SubmitTicket({ actionData, loaderData }: Route.Component
                                                 </SelectContent>
                                             </Select>
                                         </div>
+                                        )}
 
                                         {outputs.length > 0 && (
                                             <div className={styles.formGroup}>
