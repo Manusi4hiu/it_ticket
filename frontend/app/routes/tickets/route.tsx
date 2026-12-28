@@ -20,8 +20,7 @@ import { Button } from "~/components/ui/button/button";
 import { TicketPagination } from "~/components/ui/ticket-pagination/ticket-pagination";
 import {
   getTickets,
-  getAgents,
-  getTicketStats,
+  getBadgeCounts,
   assignTicket,
   deleteTicket,
   type Ticket,
@@ -37,28 +36,24 @@ import styles from "./style.module.css";
 export async function loader({ request }: Route.LoaderArgs) {
   return runWithAuth(request, async (session) => {
   const url = new URL(request.url);
-
-  // Fetch teams & user team scoping
-  const [teamsRes, statusResponse, categoryResponse, priorityResponse] = await Promise.all([
-    settingsApi.getTeams(),
-    settingsApi.getStatuses(),
-    settingsApi.getCategories(),
-    settingsApi.getPriorities(),
-  ]);
-
-  const allTeams = ((teamsRes.data?.data || []) as Team[]).filter((t) => t.isActive !== false);
-
   const isAdmin = session.userRole === "Administrator";
+
+  // Satu request meta (master ter-cache backend + agents + teams) paralel
+  // dengan data user non-admin. Dulu loader ini 8 request dalam 3 gelombang
+  // termasuk statistik dashboard penuh hanya untuk angka badge.
+  const [metaRes, userRes] = await Promise.all([
+    settingsApi.getTicketDetailMeta(),
+    !isAdmin && session.userId
+      ? usersApi.getById(session.userId).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const meta = metaRes.data?.data;
+  const allTeams = ((meta?.teams || []) as Team[]).filter((t) => t.isActive !== false);
+  const allStatuses = (meta?.statuses || []) as Status[];
+
   let userTeams = ((session as any)?.teams || []) as Team[];
-  if (!isAdmin && session.userId) {
-    try {
-      const userRes = await usersApi.getById(session.userId);
-      if (userRes.success && (userRes.data as any)?.user?.teams) {
-        userTeams = (userRes.data as any).user.teams;
-      }
-    } catch {
-      // fallback ke session teams
-    }
+  if (userRes?.success && (userRes.data as any)?.user?.teams) {
+    userTeams = (userRes.data as any).user.teams;
   }
 
   const teams = isAdmin
@@ -71,8 +66,6 @@ export async function loader({ request }: Route.LoaderArgs) {
     const itTeam = teams.find((t) => t.code === "IT");
     selectedTeamId = itTeam ? String(itTeam.id) : teams[0] ? String(teams[0].id) : "";
   }
-
-  const allStatuses = statusResponse.data?.data || [];
 
   // Default view (tanpa status param) = grup New — tiket New adalah kerjaan utama helpdesk.
   // status=all eksplisit = semua status tanpa batasan.
@@ -93,11 +86,15 @@ export async function loader({ request }: Route.LoaderArgs) {
     teamId: selectedTeamId || undefined,
   };
 
-  const [ticketResponse, agents, statsResponse] = await Promise.all([
+  const [ticketResponse, badgeCounts] = await Promise.all([
     getTickets(filters),
-    getAgents(selectedTeamId ? Number(selectedTeamId) : undefined),
-    getTicketStats(false, undefined, { teamId: selectedTeamId || undefined }),
+    getBadgeCounts(selectedTeamId || undefined),
   ]);
+
+  // Agents dari meta, disaring ke team terpilih (sama seperti getAgents lama).
+  const agents = ((meta?.agents || []) as Agent[]).filter(
+    (a: any) => !selectedTeamId || (a.teams || []).some((t: any) => String(t.id) === selectedTeamId)
+  );
 
   return {
     session,
@@ -105,14 +102,14 @@ export async function loader({ request }: Route.LoaderArgs) {
     totalTickets: ticketResponse.total,
     agents,
     // Closed tetap di-hide dari halaman utama by design; status lain semua masuk
-    statuses: (statusResponse.data?.data || []).filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
+    statuses: allStatuses.filter((s: any) => s.showOnItHelpdesk !== false && s.name.toLowerCase() !== 'closed') as Status[],
     // Master status utuh (termasuk yang tersembunyi) untuk grouping segmented
     // button — selaras cakupan hitungan badge backend.
-    allStatuses: (statusResponse.data?.data || []) as Status[],
+    allStatuses,
     // Dropdown filter tersinkron master data: hanya yg Active (isActive !== false).
-    categories: ((categoryResponse.data?.data || []) as Category[]).filter((c: any) => c.isActive !== false),
-    priorities: ((priorityResponse.data?.data || []) as Priority[]).filter((p: any) => p.isActive !== false),
-    stats: statsResponse,
+    categories: ((meta?.categories || []) as Category[]).filter((c: any) => c.isActive !== false),
+    priorities: ((meta?.priorities || []) as Priority[]).filter((p: any) => p.isActive !== false),
+    stats: badgeCounts ? { badgeCounts } : null,
     filters,
     teams,
     selectedTeamId,
@@ -883,7 +880,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>ALL STATUS</span>
               <span className={styles.segmentedCount}>
-                {stats?.badgeCounts?.all ?? ((stats?.new ?? 0) + (stats?.workedOn ?? 0) + (stats?.resolved ?? 0) + (stats?.pending ?? 0))}
+                {stats?.badgeCounts?.all ?? 0}
               </span>
             </button>
 
@@ -894,7 +891,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>NEW</span>
               <span className={styles.segmentedCount}>
-                {stats?.badgeCounts?.new ?? stats?.new ?? 0}
+                {stats?.badgeCounts?.new ?? 0}
               </span>
             </button>
 
@@ -905,7 +902,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>PROGRESS</span>
               <span className={styles.segmentedCount}>
-                {stats?.badgeCounts?.progress ?? stats?.workedOn ?? 0}
+                {stats?.badgeCounts?.progress ?? 0}
               </span>
             </button>
 
@@ -916,7 +913,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>DONE</span>
               <span className={styles.segmentedCount}>
-                {stats?.badgeCounts?.done ?? stats?.resolved ?? 0}
+                {stats?.badgeCounts?.done ?? 0}
               </span>
             </button>
 
@@ -927,7 +924,7 @@ export default function TicketsList({ loaderData }: Route.ComponentProps) {
             >
               <span>PENDING</span>
               <span className={styles.segmentedCount}>
-                {stats?.badgeCounts?.pending ?? stats?.pending ?? 0}
+                {stats?.badgeCounts?.pending ?? 0}
               </span>
             </button>
           </div>

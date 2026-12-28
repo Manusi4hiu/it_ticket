@@ -638,6 +638,29 @@ def add_ticket_note(ticket_id):
     }), 201
 
 
+@tickets_bp.route('/badge-counts', methods=['GET'])
+@jwt_required()
+def get_ticket_badge_counts():
+    """Badge segmented halaman Tickets saja (ringan, satu query GROUP BY).
+
+    Scoping team sama seperti /stats: non-admin hanya team membership-nya.
+    """
+    current_user = get_current_user()
+    team_id = request.args.get('teamId', type=int)
+    team_ids = None
+    if not is_administrator(current_user):
+        from app.utils.permissions import get_user_team_ids
+        ids = get_user_team_ids(current_user)
+        if team_id is not None and team_id not in ids:
+            return jsonify({'success': False, 'error': 'Forbidden. Anda tidak punya akses ke team ini.'}), 403
+        if team_id is None:
+            team_ids = ids
+    return jsonify({
+        'success': True,
+        'badgeCounts': TicketService.get_badge_counts(team_id=team_id, team_ids=team_ids),
+    }), 200
+
+
 @tickets_bp.route('/stats', methods=['GET'])
 @jwt_required()
 def get_ticket_stats():

@@ -271,3 +271,34 @@ def test_closed_migration_skips_existing(app_ctx_no_closed):
     rows = Status.query.filter(Status.name.ilike('closed')).all()
     assert len(rows) == 1
     assert rows[0].order == 99 and rows[0].show_on_it_helpdesk is True
+
+
+def test_badge_counts_endpoint_matches_stats(app_ctx):
+    """Endpoint ringan /badge-counts = badgeCounts dari get_stats penuh,
+    dengan scoping team yang sama (non-admin team lain -> 403)."""
+    from flask_jwt_extended import create_access_token
+    from app.models.user import User as _User
+    admin = _User(username='admin-badge', full_name='Admin', password_hash='x',
+                  role='Administrator', is_active=True)
+    staff = _User(username='staff-badge', full_name='Staff', password_hash='x',
+                  role='Staff', is_active=True)
+    db.session.add_all([admin, staff,
+                        _ticket('New'), _ticket('Closed'), _ticket('New', team_id=3)])
+    db.session.commit()
+    # Staff hanya anggota team IT (2)
+    staff.teams.append(Team.query.get(2))
+    db.session.commit()
+
+    client = app_ctx.test_client()
+    admin_h = {'Authorization': f"Bearer {create_access_token(identity=str(admin.id))}"}
+    staff_h = {'Authorization': f"Bearer {create_access_token(identity=str(staff.id))}"}
+
+    res = client.get('/api/tickets/badge-counts?teamId=2', headers=admin_h)
+    assert res.status_code == 200, res.json
+    assert res.json['badgeCounts'] == TicketService.get_stats(team_id=2)['badgeCounts']
+    assert res.json['badgeCounts'] == {'all': 2, 'new': 1, 'progress': 0, 'done': 1, 'pending': 0}
+
+    res = client.get('/api/tickets/badge-counts?teamId=3', headers=staff_h)
+    assert res.status_code == 403, res.json
+    res = client.get('/api/tickets/badge-counts', headers=staff_h)
+    assert res.status_code == 200 and res.json['badgeCounts']['all'] == 2, res.json
