@@ -4,7 +4,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity, verify_jwt_in_req
 from sqlalchemy import case
 from sqlalchemy.orm import joinedload, selectinload
 from app import db
-from app.models.ticket import Ticket
+from app.models.ticket import Ticket, TicketNote
 from app.services.ticket_service import TicketService
 from app.services.file_service import FileService
 from app.constants import DEV_CATEGORY
@@ -62,6 +62,34 @@ def get_ticket_or_404(ticket_id):
         ticket = Ticket.query.filter(Ticket.ticket_code.ilike(clean_id)).first()
         
     return ticket
+
+
+def _eager_ticket(ticket):
+    """Muat ulang tiket beserta relasi yang dipakai to_dict() dalam query tetap.
+
+    Tanpa ini, to_dict() memicu lazy-load notes lalu author tiap note satu
+    per satu (N+1: tiket 22 notes = +/-22 query ekstra) — terasa saat
+    staff take tiket / membuka detail bersamaan. Notes tetap disertakan
+    di respons update/assign/status karena frontend mengganti state tiket
+    dengan respons itu (timeline + hitungan perubahan priority/category
+    membaca notes); yang dihilangkan hanya N+1-nya.
+    populate_existing() memastikan notes sistem yang baru ditambahkan
+    selama mutasi ikut termuat setelah commit (expire_on_commit).
+    """
+    if ticket is None:
+        return None
+    return (
+        db.session.query(Ticket)
+        .options(
+            joinedload(Ticket.team),
+            joinedload(Ticket.assigned_user),
+            selectinload(Ticket.collaborators),
+            selectinload(Ticket.notes).joinedload(TicketNote.author),
+        )
+        .populate_existing()
+        .filter(Ticket.id == ticket.id)
+        .one()
+    )
 
 
 def is_system_note_content(content):
@@ -307,7 +335,7 @@ def get_ticket(ticket_id):
         return jsonify({'success': False, 'error': 'Ticket tidak ditemukan'}), 404
 
     has_staff_access = bool(user and can_access_ticket(user, ticket))
-    ticket_data = ticket.to_dict()
+    ticket_data = _eager_ticket(ticket).to_dict()
     ticket_data['hasStaffAccess'] = has_staff_access
 
     if has_staff_access:
@@ -433,7 +461,7 @@ def update_ticket(ticket_id):
     
     return jsonify({
         'success': True,
-        'ticket': updated_ticket.to_dict(),
+        'ticket': _eager_ticket(updated_ticket).to_dict(),
         'message': 'Ticket berhasil diupdate'
     }), 200
 
@@ -495,7 +523,7 @@ def assign_ticket(ticket_id):
     
     return jsonify({
         'success': True,
-        'ticket': ticket.to_dict(),
+        'ticket': _eager_ticket(ticket).to_dict(),
         'message': 'Ticket berhasil di-assign'
     }), 200
 
@@ -563,7 +591,7 @@ def update_ticket_status(ticket_id):
 
     return jsonify({
         'success': True,
-        'ticket': ticket.to_dict(),
+        'ticket': _eager_ticket(ticket).to_dict(),
         'message': 'Status ticket berhasil diupdate'
     }), 200
 

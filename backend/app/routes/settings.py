@@ -6,6 +6,112 @@ from app.services.master_data_service import MasterDataService
 
 settings_bp = Blueprint('settings', __name__)
 
+# ── Cache master data untuk loader detail tiket ─────────────────────────────
+# Loader detail dulu menembak 6 request (tiket + agents + priorities +
+# statuses + categories + holidays); master data nyaris tidak berubah tetapi
+# ikut mengantre di slot gunicorn yang sedikit. Endpoint gabungan
+# /ticket-detail-meta mengembalikan semuanya dalam 1 request, dan bagian
+# master-nya di-cache per proses maksimal 60 detik. Cache dibuang seketika
+# bila ada mutasi master lewat blueprint ini (after_request di bawah);
+# worker lain menyusul maksimal 60 detik (TTL). Agents TIDAK di-cache karena
+# memuat presence/break yang berubah-ubah.
+import copy as _copy
+import threading as _threading
+import time as _time
+
+_MASTER_CACHE_TTL_SECONDS = 60
+_master_cache = {'expires_at': 0.0, 'data': None}
+_master_cache_lock = _threading.Lock()
+
+
+def _invalidate_master_cache():
+    with _master_cache_lock:
+        _master_cache['expires_at'] = 0.0
+        _master_cache['data'] = None
+
+
+@settings_bp.after_request
+def _invalidate_master_cache_on_mutation(response):
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and response.status_code < 300:
+        _invalidate_master_cache()
+    return response
+
+
+def _master_data_cached():
+    now = _time.monotonic()
+    with _master_cache_lock:
+        if _master_cache['data'] is not None and now < _master_cache['expires_at']:
+            return _copy.deepcopy(_master_cache['data'])
+    data = {
+        'priorities': [p.to_dict() for p in MasterDataService.get_priorities()],
+        'statuses': [s.to_dict() for s in MasterDataService.get_statuses()],
+        'categories': [c.to_dict() for c in MasterDataService.get_categories()],
+        'holidays': [h.to_dict() for h in MasterDataService.get_holidays()],
+    }
+    with _master_cache_lock:
+        _master_cache['data'] = data
+        _master_cache['expires_at'] = _time.monotonic() + _MASTER_CACHE_TTL_SECONDS
+    return _copy.deepcopy(data)
+
+
+def _agents_for_detail(current_user):
+    """Daftar agents dengan scoping team yang sama seperti GET /users/agents."""
+    from app.services.user_service import UserService
+    from app.utils.permissions import get_user_team_ids, is_administrator
+
+    users = UserService.get_agents()
+    if not is_administrator(current_user):
+        ids = get_user_team_ids(current_user)
+        users = [u for u in users if any(t.id in ids for t in u.teams)]
+    return [{
+        'id': u.id,
+        'name': u.full_name,
+        'username': u.username,
+        'email': u.email,
+        'phone': u.phone,
+        'isActive': u.is_active if u.is_active is not None else True,
+        'isOnBreak': u.is_on_break or False,
+        'presenceStatus': u.to_dict().get('presenceStatus', 'online'),
+        'customStatusMessage': u.to_dict().get('customStatusMessage'),
+        'teams': [{'id': t.id, 'name': t.name, 'code': t.code} for t in u.teams],
+    } for u in users]
+
+
+@settings_bp.route('/ticket-detail-meta', methods=['GET'])
+def get_ticket_detail_meta():
+    """Master data + agents untuk halaman detail tiket dalam satu request.
+
+    Tamu (tanpa login, mode tracking publik) hanya menerima statuses —
+    sama seperti loader lama yang melewatkan endpoint khusus staff.
+    """
+    from flask_jwt_extended import verify_jwt_in_request, get_jwt_identity
+    from app.utils.permissions import get_current_user
+
+    current_user = None
+    try:
+        verify_jwt_in_request(optional=True)
+        if get_jwt_identity():
+            current_user = get_current_user()
+    except Exception:
+        current_user = None
+
+    master = _master_data_cached()
+    if not current_user:
+        return jsonify({'success': True, 'data': {
+            'agents': [],
+            'priorities': [],
+            'statuses': master['statuses'],
+            'categories': [],
+            'holidays': [],
+        }})
+    return jsonify({'success': True, 'data': {
+        'agents': _agents_for_detail(current_user),
+        'priorities': master['priorities'],
+        'statuses': master['statuses'],
+        'categories': master['categories'],
+        'holidays': master['holidays'],
+    }})
+
 # --- TEAMS ---
 
 @settings_bp.route('/teams', methods=['GET'])

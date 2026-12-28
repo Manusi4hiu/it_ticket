@@ -16,7 +16,6 @@ import { ArrowLeft, Home } from "lucide-react";
 import { Button } from "~/components/ui/button/button";
 import {
   getTicketById,
-  getAgents,
   type Ticket,
 } from "~/services/ticket.service";
 import {
@@ -69,31 +68,24 @@ export async function loader({ request, params }: Route.LoaderArgs) {
       };
     }
 
-    // Fetch semua data secara paralel (endpoint khusus staff dilewati saat mode public guest)
-    const [ticket, agents, prioritiesRes, statusesRes, categoriesRes, holidaysRes] =
-      await Promise.all([
-        getTicketById(ticketId_val),
-        session ? getAgents() : Promise.resolve([]),
-        session
-          ? settingsApi.getPriorities()
-          : Promise.resolve({ success: true, data: { data: [] } }),
-        settingsApi.getStatuses(),
-        session
-          ? settingsApi.getCategories()
-          : Promise.resolve({ success: true, data: { data: [] } }),
-        session
-          ? settingsApi.getHolidays()
-          : Promise.resolve({ success: true, data: { data: [] } }),
-      ]);
+    // Dua request saja: tiket + meta gabungan (agents/priorities/statuses/
+    // categories/holidays; master di-cache backend <=60 detik, tamu hanya
+    // menerima statuses). Dulu enam request paralel ikut mengantre di
+    // slot gunicorn saat banyak staff membuka detail bersamaan.
+    const [ticket, metaRes] = await Promise.all([
+      getTicketById(ticketId_val),
+      settingsApi.getTicketDetailMeta(),
+    ]);
+    const meta = metaRes.data?.data;
 
     return {
       session,
       ticket,
       invalidNumericId: false,
-      agents,
-      priorities: (prioritiesRes.data?.data || []) as Priority[],
-      statuses: ((statusesRes.data?.data || []) as Status[]).filter(s => s.showOnItHelpdesk !== false),
-      categories: ((categoriesRes.data?.data || []) as Category[]).filter((c) => {
+      agents: meta?.agents || [],
+      priorities: (meta?.priorities || []) as Priority[],
+      statuses: ((meta?.statuses || []) as Status[]).filter(s => s.showOnItHelpdesk !== false),
+      categories: ((meta?.categories || []) as Category[]).filter((c) => {
         // Samakan dengan form submit (submit-ticket): hanya kategori aktif
         // milik tim tiket ini, plus kategori bersama (tanpa teamId).
         // Kategori tiket saat ini selalu disertakan agar nilainya tidak
@@ -103,7 +95,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
         if (ticket?.teamId == null) return true;
         return !c.teamId || String(c.teamId) === String(ticket.teamId);
       }),
-      holidays: (holidaysRes.data?.data || []),
+      holidays: (meta?.holidays || []),
     };
   });
 }

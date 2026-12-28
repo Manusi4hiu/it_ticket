@@ -37,8 +37,10 @@ export function GlobalBreakModal({ userId }: { userId: string | number }) {
     // Check immediately on mount
     void checkBreakStatus();
 
-    // Poll every 10 seconds to catch changes
-    const interval = setInterval(checkBreakStatus, 10000);
+    // Poll every 30 seconds to catch changes (dulu 10 detik; tiap tab staff
+    // ikut mengantre di slot backend yang sedikit, perubahan break yang
+    // terlambat terlihat <=30 detik tidak berdampak operasional).
+    const interval = setInterval(checkBreakStatus, 30000);
 
     const handleToggle = () => checkBreakStatus();
     window.addEventListener('break-toggled', handleToggle);
