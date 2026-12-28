@@ -1928,6 +1928,42 @@ class TicketService:
         return note
 
     @staticmethod
+    @staticmethod
+    def get_badge_counts(team_id=None, team_ids=None):
+        """Badge segmented halaman Tickets saja — satu query GROUP BY status.
+
+        Snapshot semua waktu atas scope daftar (team + kategori
+        non-Development). Halaman Tickets hanya butuh angka ini; memanggil
+        get_stats penuh (tren, breakdown, rata-rata resolusi) untuk itu
+        membuat menu Tickets lambat. Grup mengikuti filter_group master +
+        infer nama; 'closed'/'completed' selalu grup done.
+        """
+        from app.services.master_data_service import _infer_filter_group
+        base_query = Ticket.query.filter(Ticket.category != DEV_CATEGORY)
+        if team_id is not None:
+            base_query = base_query.filter(Ticket.team_id == team_id)
+        elif team_ids is not None:
+            base_query = base_query.filter(Ticket.team_id.in_(team_ids))
+        group_map = {}
+        for st in Status.query.all():
+            group_map[str(st.name).strip().lower()] = (
+                st.filter_group or _infer_filter_group(st.name, st.is_default)
+            )
+        group_map['closed'] = 'done'
+        group_map['completed'] = 'done'
+        badge_counts = {'all': 0, 'new': 0, 'progress': 0, 'done': 0, 'pending': 0}
+        badge_rows = base_query.with_entities(
+            db.func.lower(Ticket.status), db.func.count(Ticket.id)
+        ).group_by(db.func.lower(Ticket.status)).all()
+        for status_name, count in badge_rows:
+            key = str(status_name or '').strip().lower()
+            group = group_map.get(key) or _infer_filter_group(key)
+            if group not in badge_counts:
+                group = 'progress'
+            badge_counts[group] += count
+            badge_counts['all'] += count
+        return badge_counts
+
     def get_stats(user_id=None, days=7, start=None, end=None, team_id=None, team_ids=None):
         """Get ticket statistics for dashboard, optionally filtered by user/team."""
         base_query = Ticket.query.filter(Ticket.category != DEV_CATEGORY)
@@ -1997,24 +2033,17 @@ class TicketService:
         # jendela — badge harus cocok dengan isi daftar di setiap tombol grup.
         # Grup mengikuti filter_group master + infer nama; 'closed'/'completed'
         # selalu grup done walau belum/tidak ada di master.
-        group_map = {}
-        for s in all_statuses:
-            group_map[str(s.name).strip().lower()] = (
-                s.filter_group or _infer_filter_group(s.name, s.is_default)
-            )
-        group_map['closed'] = 'done'
-        group_map['completed'] = 'done'
-        badge_counts = {'all': 0, 'new': 0, 'progress': 0, 'done': 0, 'pending': 0}
-        badge_rows = base_query.with_entities(
-            db.func.lower(Ticket.status), db.func.count(Ticket.id)
-        ).group_by(db.func.lower(Ticket.status)).all()
-        for status_name, count in badge_rows:
-            key = str(status_name or '').strip().lower()
-            group = group_map.get(key) or _infer_filter_group(key)
-            if group not in badge_counts:
-                group = 'progress'
-            badge_counts[group] += count
-            badge_counts['all'] += count
+        badge_counts = TicketService.get_badge_counts(team_id=team_id, team_ids=team_ids) if not user_id else None
+        if badge_counts is None:
+            # Stats personal: badge mengikuti scope user seperti sebelumnya.
+            badge_counts = {'all': 0, 'new': 0, 'progress': 0, 'done': 0, 'pending': 0}
+            _gm = {str(x.name).strip().lower(): (x.filter_group or _infer_filter_group(x.name, x.is_default)) for x in all_statuses}
+            _gm['closed'] = 'done'; _gm['completed'] = 'done'
+            for _sn, _c in base_query.with_entities(db.func.lower(Ticket.status), db.func.count(Ticket.id)).group_by(db.func.lower(Ticket.status)).all():
+                _k = str(_sn or '').strip().lower()
+                _g = _gm.get(_k) or _infer_filter_group(_k)
+                if _g not in badge_counts: _g = 'progress'
+                badge_counts[_g] += _c; badge_counts['all'] += _c
         
         # SLA stats (kohort jendela bila window_ok)
         sla_base = cohort_q if cohort_q is not None else base_query

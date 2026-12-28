@@ -308,6 +308,17 @@ export async function getTicketStats(personal: boolean = false, days?: number, o
     };
 }
 
+export async function getBadgeCounts(teamId?: string | number): Promise<{
+    all: number; new: number; progress: number; done: number; pending: number;
+} | null> {
+    const response = await ticketsApi.getBadgeCounts(teamId);
+    if (!response.success || !response.data) {
+        console.error('Failed to fetch badge counts:', response.error);
+        return null;
+    }
+    return (response.data as { badgeCounts?: { all: number; new: number; progress: number; done: number; pending: number } }).badgeCounts ?? null;
+}
+
 export async function getAgents(teamId?: number): Promise<Agent[]> {
     const response = await usersApi.getAgents(teamId);
 

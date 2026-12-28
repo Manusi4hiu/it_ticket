@@ -439,6 +439,14 @@ export const ticketsApi = {
             body: JSON.stringify(payload),
         }),
 
+    getBadgeCounts: async (teamId?: string | number) => {
+        const params = new URLSearchParams();
+        if (teamId !== undefined && teamId !== null && teamId !== '') {
+            params.set("teamId", String(teamId));
+        }
+        const query = params.toString();
+        return apiRequest(`/tickets/badge-counts${query ? `?${query}` : ""}`);
+    },
     getStats: async (personal: boolean = false, days?: number, opts?: { start?: string; end?: string; teamId?: string | number }) => {
         const params = new URLSearchParams();
         if (personal) params.set("personal", "true");

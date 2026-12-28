@@ -47,6 +47,7 @@ def _master_data_cached():
         'statuses': [s.to_dict() for s in MasterDataService.get_statuses()],
         'categories': [c.to_dict() for c in MasterDataService.get_categories()],
         'holidays': [h.to_dict() for h in MasterDataService.get_holidays()],
+        'teams': [t.to_dict() for t in Team.query.order_by(Team.name).all()],
     }
     with _master_cache_lock:
         _master_cache['data'] = data
@@ -103,6 +104,7 @@ def get_ticket_detail_meta():
             'statuses': master['statuses'],
             'categories': [],
             'holidays': [],
+            'teams': [],
         }})
     return jsonify({'success': True, 'data': {
         'agents': _agents_for_detail(current_user),
@@ -110,6 +112,7 @@ def get_ticket_detail_meta():
         'statuses': master['statuses'],
         'categories': master['categories'],
         'holidays': master['holidays'],
+        'teams': master['teams'],
     }})
 
 # --- TEAMS ---
