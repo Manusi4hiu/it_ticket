@@ -416,7 +416,8 @@ def start_feedback_autoclose_scheduler(app):
     if os.environ.get('WERKZEUG_RUN_MAIN') != 'true' and app.debug:
         return None
 
-    thread = threading.Thread(target=_auto_close_worker_loop, args=(app,), daemon=True)
-    thread.name = "FeedbackAutoCloseThread"
-    thread.start()
-    return thread
+    from app.services.scheduler_lock import run_scheduler_singleton
+    return run_scheduler_singleton(
+        'feedback-autoclose', 'FeedbackAutoCloseThread',
+        lambda: _auto_close_worker_loop(app),
+    )

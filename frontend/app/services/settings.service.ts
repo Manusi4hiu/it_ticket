@@ -1,4 +1,5 @@
 import { apiRequest } from "./api.service";
+import type { Agent } from "~/types/user.types";
 
 
 
@@ -128,7 +129,20 @@ export interface CreateHolidayPayload {
 
 
 
+export interface TicketDetailMeta {
+  agents: Agent[];
+  priorities: Priority[];
+  statuses: Status[];
+  categories: Category[];
+  holidays: Holiday[];
+}
+
 export const settingsApi = {
+  // Master data + agents untuk loader detail tiket (satu request, master
+  // di-cache backend <=60 detik). Menggantikan 5 request terpisah.
+  getTicketDetailMeta: async () => {
+    return apiRequest<{ success: boolean; data: TicketDetailMeta }>("/settings/ticket-detail-meta");
+  },
   // Categories
   getCategories: async () => {
     return apiRequest<{ success: boolean; data: Category[] }>("/settings/categories");

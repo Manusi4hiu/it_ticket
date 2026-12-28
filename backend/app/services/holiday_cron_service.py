@@ -135,14 +135,21 @@ def _cron_worker_loop(app):
 
 def start_holiday_cron_scheduler(app):
     """Mulai background scheduler thread untuk Flask server"""
+    if app.config.get('TESTING') or os.environ.get('DISABLE_HOLIDAY_CRON') == '1':
+        return None
+    import sys
+    executable = os.path.basename(sys.argv[0]).lower() if sys.argv else ''
+    if 'alembic' in executable or ('flask' in executable and 'run' not in sys.argv[1:]):
+        return None
     # Hindari duplikasi saat Flask running dengan Werkzeug reloader di development
     if os.environ.get('WERKZEUG_RUN_MAIN') != 'true' and app.debug:
-        return
+        return None
 
-    thread = threading.Thread(target=_cron_worker_loop, args=(app,), daemon=True)
-    thread.name = "HolidayAnnualCronThread"
-    thread.start()
-    return thread
+    from app.services.scheduler_lock import run_scheduler_singleton
+    return run_scheduler_singleton(
+        'holiday-cron', 'HolidayAnnualCronThread',
+        lambda: _cron_worker_loop(app),
+    )
 
 
 if __name__ == '__main__':

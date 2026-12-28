@@ -113,13 +113,13 @@ def start_sla_cron_scheduler(app):
         _stop_event.clear()
         interval = _get_sla_interval_seconds()
         startup_delay = _get_startup_delay_seconds()
-        thread = threading.Thread(
-            target=_sla_worker_loop,
-            args=(app, interval, startup_delay),
-            name='SlaPushMonitorThread',
-            daemon=True,
+        # Hanya satu worker gunicorn yang menjalankan loop (flock antar-proses);
+        # worker lain siaga mengambil alih bila pemegang lock mati/restart.
+        from app.services.scheduler_lock import run_scheduler_singleton
+        thread = run_scheduler_singleton(
+            'sla', 'SlaPushMonitorThread',
+            lambda: _sla_worker_loop(app, interval, startup_delay),
         )
-        thread.start()
         _scheduler_thread = thread
         return thread
 
