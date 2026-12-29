@@ -21,6 +21,13 @@ import type { Route } from "./+types/route";
 import { getActiveTeamIdFromRequest, setActiveTeamId, getActiveTeamIdClient } from "~/utils/team-cookie";
 import styles from "./style.module.css";
 
+const _timed = async <T,>(label: string, p: Promise<T>): Promise<T> => {
+  const t = Date.now();
+  const r = await p;
+  console.log(`[loader-timing] ${label}=${Date.now() - t}ms`);
+  return r;
+};
+
 export async function loader({ request }: Route.LoaderArgs) {
   return runWithAuth(request, async (session) => {
   const params = new URL(request.url).searchParams;
@@ -55,8 +62,8 @@ export async function loader({ request }: Route.LoaderArgs) {
   // Fetch data from API (trend 28 hari untuk agregasi mingguan Week 1–4)
   const _t0 = Date.now();
   const [agentsPerformance, stats] = await Promise.all([
-    getAllAgentsPerformance({ teamId: selectedTeamId || undefined }),
-    getTicketStats(false, 28, { teamId: selectedTeamId || undefined }),
+    _timed('agentsPerformance', getAllAgentsPerformance({ teamId: selectedTeamId || undefined })),
+    _timed('stats28', getTicketStats(false, 28, { teamId: selectedTeamId || undefined })),
   ]);
 
   console.log(`[loader-timing] performance data=${Date.now() - _t0}ms`);

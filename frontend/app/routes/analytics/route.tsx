@@ -96,6 +96,13 @@ function customBounds(startRaw: string | null, endRaw: string | null, now: Date)
   return { start, end };
 }
 
+const _timed = async <T,>(label: string, p: Promise<T>): Promise<T> => {
+  const t = Date.now();
+  const r = await p;
+  console.log(`[loader-timing] ${label}=${Date.now() - t}ms`);
+  return r;
+};
+
 export async function loader({ request }: Route.LoaderArgs) {
   return runWithRole(request, ["Administrator", "Management"], async (session) => {
 
@@ -153,9 +160,9 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   const _t0 = Date.now();
   const [stats, statsAll, agentsPerformance] = await Promise.all([
-    getTicketStats(false, undefined, { ...window, teamId: selectedTeamId || undefined }),
-    getTicketStats(false, undefined, { teamId: selectedTeamId || undefined }),
-    getAllAgentsPerformance({ teamId: selectedTeamId || undefined }),
+    _timed('statsWindow', getTicketStats(false, undefined, { ...window, teamId: selectedTeamId || undefined })),
+    _timed('statsAll', getTicketStats(false, undefined, { teamId: selectedTeamId || undefined })),
+    _timed('agentsPerformance', getAllAgentsPerformance({ teamId: selectedTeamId || undefined })),
   ]);
 
   // Master hanya yang aktif (isActive !== false) — sama dengan aturan dropdown Tickets.
