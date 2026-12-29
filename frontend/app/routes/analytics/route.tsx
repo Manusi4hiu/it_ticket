@@ -151,6 +151,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     selectedTeamId = itTeam ? String(itTeam.id) : teams[0] ? String(teams[0].id) : "";
   }
 
+  const _t0 = Date.now();
   const [stats, statsAll, agentsPerformance] = await Promise.all([
     getTicketStats(false, undefined, { ...window, teamId: selectedTeamId || undefined }),
     getTicketStats(false, undefined, { teamId: selectedTeamId || undefined }),
@@ -164,6 +165,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const statuses = ((meta?.statuses || []) as Status[]).filter((s) => s.showOnItHelpdesk !== false);
   const departments = ((meta?.departments || []) as Department[]).filter((d) => d.isActive !== false);
 
+  console.log(`[loader-timing] analytics data=${Date.now() - _t0}ms`);
   return {
     session,
     range,

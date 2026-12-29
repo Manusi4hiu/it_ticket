@@ -155,6 +155,21 @@ def create_app(config_name=None, config_overrides=None):
 
         return None
 
+    # Timing respons untuk diagnosis halaman lambat (header saja, tanpa log).
+    import time as _time
+    @app.before_request
+    def _start_timer():
+        from flask import g
+        g._t0 = _time.perf_counter()
+
+    @app.after_request
+    def _add_timing_header(response):
+        from flask import g
+        t0 = getattr(g, '_t0', None)
+        if t0 is not None:
+            response.headers['X-Response-Time-Ms'] = str(int((_time.perf_counter() - t0) * 1000))
+        return response
+
     # Serve uploaded static files (needed in production where DEBUG=False)
     @app.route('/static/uploads/<path:filename>')
     def serve_upload(filename):
