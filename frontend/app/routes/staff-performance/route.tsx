@@ -53,11 +53,13 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 
   // Fetch data from API (trend 28 hari untuk agregasi mingguan Week 1–4)
+  const _t0 = Date.now();
   const [agentsPerformance, stats] = await Promise.all([
     getAllAgentsPerformance({ teamId: selectedTeamId || undefined }),
     getTicketStats(false, 28, { teamId: selectedTeamId || undefined }),
   ]);
 
+  console.log(`[loader-timing] performance data=${Date.now() - _t0}ms`);
   return {
     session,
     agentsPerformance,
