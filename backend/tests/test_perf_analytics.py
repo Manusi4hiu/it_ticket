@@ -145,3 +145,33 @@ def test_all_performance_numbers(app_ctx):
     rows_w = {r['username']: r for r in UserService.get_all_performance(
         start=y, end=y, team_id=2)}
     assert rows_w['s1']['totalAssigned'] == 0
+
+
+def test_stats_avg_resolution_query_count_bounded(app_ctx):
+    """Rata-rata resolusi tidak boleh menembak query per tiket selesai.
+
+    Dulu calculate_business_duration_minutes memuat BreakSetting + seluruh
+    Holiday untuk tiap tiket (±820 tiket = ±1.640 query, ±2 detik).
+    """
+    from sqlalchemy import event
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.session.add_all([
+        _ticket(status='Resolved', created_at=now - timedelta(days=2),
+                taken_at=now - timedelta(days=2), resolved_at=now - timedelta(days=1))
+        for _ in range(30)
+    ])
+    db.session.commit()
+
+    queries = []
+    engine = db.engine
+
+    def count(conn, cursor, statement, params, context, executemany):
+        queries.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        stats = TicketService.get_stats(days=28, team_id=2)
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+    assert stats['avgResolutionTime'] > 0
+    assert len(queries) < 40, f'{len(queries)} query untuk get_stats'

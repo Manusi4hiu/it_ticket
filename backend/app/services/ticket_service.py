@@ -30,12 +30,34 @@ def _is_working_day(d, holidays_set, recurring_holidays_set):
     return True
 
 
+_working_hours_cache = {'value': None, 'expires': 0.0}
+
+
 def _get_working_hours_config():
     """Retrieve operational working hours and registered holidays.
-    
+
     Returns:
         start_h, start_m, end_h, end_m, holidays_set, recurring_holidays_set
+
+    Di-cache per proses maksimal 60 detik: fungsi ini dipanggil untuk SETIAP
+    tiket saat menghitung rata-rata waktu resolusi di get_stats, dan tanpa
+    cache tiap panggilan menembak 2 query (BreakSetting + seluruh Holiday)
+    — ±820 tiket selesai = ±1.640 query, halaman Performance/Analytics
+    menelan ±2 detik hanya untuk satu angka. Perubahan jam kerja/hari libur
+    berlaku maksimal 60 detik kemudian di tiap worker.
     """
+    import time as _time
+    now = _time.monotonic()
+    cached = _working_hours_cache['value']
+    if cached is not None and now < _working_hours_cache['expires']:
+        return cached
+    value = _load_working_hours_config()
+    _working_hours_cache['value'] = value
+    _working_hours_cache['expires'] = now + 60
+    return value
+
+
+def _load_working_hours_config():
     start_h, start_m = 8, 0
     end_h, end_m = 17, 0
     try:
@@ -2134,6 +2156,9 @@ class TicketService:
                 db.func.lower(Ticket.status).in_(done_status_names),
                 Ticket.resolved_at >= window_start_utc,
                 Ticket.resolved_at <= window_end_utc,
+            ).with_entities(
+                Ticket.resolved_at, Ticket.updated_at,
+                Ticket.taken_at, Ticket.created_at,
             ).all() if done_status_names else []
         else:
             resolved_all_q = Ticket.query.filter(Ticket.category != DEV_CATEGORY).filter(db.func.lower(Ticket.status).in_(done_status_names))
@@ -2143,7 +2168,10 @@ class TicketService:
                 resolved_all_q = resolved_all_q.filter(Ticket.team_id.in_(team_ids))
             if user_id:
                 resolved_all_q = resolved_all_q.filter(Ticket.assigned_to_id == user_id)
-            resolved_all = resolved_all_q.all()
+            resolved_all = resolved_all_q.with_entities(
+                Ticket.resolved_at, Ticket.updated_at,
+                Ticket.taken_at, Ticket.created_at,
+            ).all()
         res_times = []
         for t in resolved_all:
             # Akhir: resolved_at, fallback updated_at (Closed/Completed lama tak set
