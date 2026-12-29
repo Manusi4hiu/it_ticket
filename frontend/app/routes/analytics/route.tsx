@@ -122,28 +122,20 @@ export async function loader({ request }: Route.LoaderArgs) {
       : quarterBounds(Number(range.slice(1)), now);
   }
 
-  // Fetch teams & master data
-  const [teamsRes, categoriesRes, prioritiesRes, statusesRes, departmentsRes] = await Promise.all([
-    settingsApi.getTeams(),
-    settingsApi.getCategories(),
-    settingsApi.getPriorities(),
-    settingsApi.getStatuses(),
-    settingsApi.getDepartments(),
-  ]);
-
-  const allTeams = ((teamsRes.data?.data || []) as Team[]).filter((t) => t.isActive !== false);
-
   const isAdmin = session.userRole === "Administrator";
+  // Master + teams + departments dari satu request meta ter-cache, paralel
+  // dengan data user non-admin (dulu 5 request master lalu user berurutan).
+  const [metaRes, userRes] = await Promise.all([
+    settingsApi.getTicketDetailMeta(),
+    !isAdmin && session.userId
+      ? usersApi.getById(session.userId).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const meta = metaRes.data?.data;
+  const allTeams = ((meta?.teams || []) as Team[]).filter((t) => t.isActive !== false);
   let userTeams = ((session as any)?.teams || []) as Team[];
-  if (!isAdmin && session.userId) {
-    try {
-      const userRes = await usersApi.getById(session.userId);
-      if (userRes.success && (userRes.data as any)?.user?.teams) {
-        userTeams = (userRes.data as any).user.teams;
-      }
-    } catch {
-      // fallback ke session teams
-    }
+  if (userRes?.success && (userRes.data as any)?.user?.teams) {
+    userTeams = (userRes.data as any).user.teams;
   }
 
   // Admin melihat semua tim. Non-admin hanya melihat tim yang diikutinya (misal IT & Graphic Design).
@@ -167,10 +159,10 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   // Master hanya yang aktif (isActive !== false) — sama dengan aturan dropdown Tickets.
   // Status tambahan: hanya yang muncul di IT Helpdesk (bukan Development board).
-  const categories = ((categoriesRes.data?.data || []) as Category[]).filter((c) => c.isActive !== false);
-  const priorities = ((prioritiesRes.data?.data || []) as Priority[]).filter((p) => p.isActive !== false);
-  const statuses = ((statusesRes.data?.data || []) as Status[]).filter((s) => s.showOnItHelpdesk !== false);
-  const departments = ((departmentsRes.data?.data || []) as Department[]).filter((d) => d.isActive !== false);
+  const categories = ((meta?.categories || []) as Category[]).filter((c) => c.isActive !== false);
+  const priorities = ((meta?.priorities || []) as Priority[]).filter((p) => p.isActive !== false);
+  const statuses = ((meta?.statuses || []) as Status[]).filter((s) => s.showOnItHelpdesk !== false);
+  const departments = ((meta?.departments || []) as Department[]).filter((d) => d.isActive !== false);
 
   return {
     session,
