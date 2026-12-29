@@ -136,6 +136,7 @@ export interface TicketDetailMeta {
   categories: Category[];
   holidays: Holiday[];
   teams: Team[];
+  departments: Department[];
 }
 
 export const settingsApi = {

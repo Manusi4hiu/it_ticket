@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify
 from app.models.system_log import SystemLog
 from app.models.team import Team
+from app.models.master_data import Department
 from app.utils.decorators import admin_required
 from app.services.master_data_service import MasterDataService
 
@@ -48,6 +49,7 @@ def _master_data_cached():
         'categories': [c.to_dict() for c in MasterDataService.get_categories()],
         'holidays': [h.to_dict() for h in MasterDataService.get_holidays()],
         'teams': [t.to_dict() for t in Team.query.order_by(Team.name).all()],
+        'departments': [d.to_dict() for d in Department.query.order_by(Department.name).all()],
     }
     with _master_cache_lock:
         _master_cache['data'] = data
@@ -105,6 +107,7 @@ def get_ticket_detail_meta():
             'categories': [],
             'holidays': [],
             'teams': [],
+            'departments': [],
         }})
     return jsonify({'success': True, 'data': {
         'agents': _agents_for_detail(current_user),
@@ -113,6 +116,7 @@ def get_ticket_detail_meta():
         'categories': master['categories'],
         'holidays': master['holidays'],
         'teams': master['teams'],
+        'departments': master['departments'],
     }})
 
 # --- TEAMS ---

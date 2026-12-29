@@ -25,20 +25,18 @@ export async function loader({ request }: Route.LoaderArgs) {
   return runWithAuth(request, async (session) => {
   const params = new URL(request.url).searchParams;
 
-  const teamsRes = await settingsApi.getTeams();
-  const allTeams = ((teamsRes.data?.data || []) as Team[]).filter((t) => t.isActive !== false);
-
   const isAdmin = session.userRole === "Administrator";
+  // Teams dari meta ter-cache, paralel dengan data user non-admin.
+  const [metaRes, userRes] = await Promise.all([
+    settingsApi.getTicketDetailMeta(),
+    !isAdmin && session.userId
+      ? usersApi.getById(session.userId).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const allTeams = ((metaRes.data?.data?.teams || []) as Team[]).filter((t) => t.isActive !== false);
   let userTeams = ((session as any)?.teams || []) as Team[];
-  if (!isAdmin && session.userId) {
-    try {
-      const userRes = await usersApi.getById(session.userId);
-      if (userRes.success && (userRes.data as any)?.user?.teams) {
-        userTeams = (userRes.data as any).user.teams;
-      }
-    } catch {
-      // fallback ke session teams
-    }
+  if (userRes?.success && (userRes.data as any)?.user?.teams) {
+    userTeams = (userRes.data as any).user.teams;
   }
 
   // Admin melihat semua tim. Non-admin hanya melihat tim yang diikutinya (misal IT & Graphic Design).

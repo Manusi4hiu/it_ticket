@@ -142,29 +142,51 @@ def _calculate_cohort_kpi(base_query, window_ok, window_start_utc, window_end_ut
     return total, resolved, open_count, cohort_q
 
 
+def _as_aware_utc(dt):
+    """Timestamp DB (naive = UTC) -> aware UTC."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def _build_trend(base_query, trend_days, tz):
     """Tren harian created vs resolved — batas hari mengikuti zona pelaporan.
 
     base_query sudah membawa filter kategori + user sehingga tren konsisten
     dengan breakdown lain. Tiap titik bawa 'date' ISO untuk tooltip.
+
+    Dulu 2 query COUNT per hari (28 hari = 56 query). Kini 2 query yang
+    hanya mengambil kolom timestamp dalam jendela tren, lalu di-bucket per
+    tanggal zona pelaporan di Python — hasil identik, query jauh lebih
+    sedikit.
     """
-    trend = []
-    for day in trend_days:
-        start_of_day = datetime.combine(day, datetime.min.time()).replace(tzinfo=tz).astimezone(timezone.utc)
-        end_of_day = datetime.combine(day, datetime.max.time()).replace(tzinfo=tz).astimezone(timezone.utc)
-        created = base_query.filter(
-            Ticket.created_at >= start_of_day, Ticket.created_at <= end_of_day
-        ).count()
-        resolved_on_day = base_query.filter(
-            Ticket.resolved_at >= start_of_day, Ticket.resolved_at <= end_of_day
-        ).count()
-        trend.append({
+    if not trend_days:
+        return []
+    window_start = datetime.combine(trend_days[0], datetime.min.time()).replace(tzinfo=tz).astimezone(timezone.utc)
+    window_end = datetime.combine(trend_days[-1], datetime.max.time()).replace(tzinfo=tz).astimezone(timezone.utc)
+    created_counts = {}
+    for (created_at,) in base_query.filter(
+        Ticket.created_at >= window_start, Ticket.created_at <= window_end
+    ).with_entities(Ticket.created_at).all():
+        if created_at is None:
+            continue
+        day = _as_aware_utc(created_at).astimezone(tz).date()
+        created_counts[day] = created_counts.get(day, 0) + 1
+    resolved_counts = {}
+    for (resolved_at,) in base_query.filter(
+        Ticket.resolved_at >= window_start, Ticket.resolved_at <= window_end
+    ).with_entities(Ticket.resolved_at).all():
+        if resolved_at is None:
+            continue
+        day = _as_aware_utc(resolved_at).astimezone(tz).date()
+        resolved_counts[day] = resolved_counts.get(day, 0) + 1
+    return [
+        {
             'day': day.strftime('%a'),
             'date': day.isoformat(),
-            'created': created,
-            'resolved': resolved_on_day,
-        })
-    return trend
+            'created': created_counts.get(day, 0),
+            'resolved': resolved_counts.get(day, 0),
+        }
+        for day in trend_days
+    ]
 
 def _auto_assign_resolver(ticket, actor):
     """Auto-assign saat status berubah: tiap perubahan status ke non-New berarti

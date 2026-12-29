@@ -406,6 +406,10 @@ class UserService:
         Bila start/end (ISO YYYY-MM-DD) diberikan: involved = tiket DIBUAT dalam
         jendela, resolved = tiket SELESAI (resolved_at fallback updated_at) dalam
         jendela — untuk ranking periode Analytics. Tanpa jendela = all-time.
+
+        Implementasi: satu query kolom tiket + satu query pasangan
+        collaborator untuk semua staff sekaligus (dulu query per staff yang
+        memuat seluruh tiketnya sebagai objek penuh). Angka hasil identik.
         """
         user_query = User.query.filter(
             User.role.in_(['Staff', 'Administrator']),
@@ -415,6 +419,8 @@ class UserService:
             from app.models.team import Team
             user_query = user_query.filter(User.teams.any(Team.id == team_id))
         users = user_query.all()
+        if not users:
+            return []
 
         w_lo, w_hi = UserService._window_bounds(start, end)
         windowed = w_lo is not None
@@ -423,31 +429,45 @@ class UserService:
             n = UserService._naive_utc(dt)
             return n is not None and w_lo <= n <= w_hi
 
+        # Definisi status dinamis dari master Status.filter_group — sekali saja.
+        groups = UserService._status_groups()
+        done_names = set(groups['done'])
+        progress_names = set(groups['progress'])
+        pending_names = set(groups['pending'])
+
+        # Semua tiket dalam scope, kolom yang dibutuhkan saja.
+        t_query = Ticket.query.filter(Ticket.category != DEV_CATEGORY)
+        if team_id is not None:
+            t_query = t_query.filter(Ticket.team_id == team_id)
+        ticket_rows = t_query.with_entities(
+            Ticket.id, Ticket.assigned_to_id, Ticket.status, Ticket.priority,
+            Ticket.sla_status, Ticket.created_at, Ticket.resolved_at,
+            Ticket.updated_at, Ticket.taken_at,
+        ).all()
+        tickets_by_id = {row.id: row for row in ticket_rows}
+
+        # Keterlibatan per user: assignee + collaborator.
+        involved_ids = {user.id: set() for user in users}
+        for row in ticket_rows:
+            if row.assigned_to_id in involved_ids:
+                involved_ids[row.assigned_to_id].add(row.id)
+        from app.models.ticket import ticket_collaborators
+        collab_rows = db.session.query(
+            ticket_collaborators.c.ticket_id, ticket_collaborators.c.user_id
+        ).filter(
+            ticket_collaborators.c.ticket_id.in_(list(tickets_by_id.keys())),
+            ticket_collaborators.c.user_id.in_(list(involved_ids.keys())),
+        ).all() if tickets_by_id else []
+        for ticket_id, user_id in collab_rows:
+            involved_ids[user_id].add(ticket_id)
+
         results = []
         for user in users:
-            # Get ticket stats for this user (Assigned or Collaborator)
-            # — definisi sama dengan get_user_performance (halaman Team/Profile).
-            t_query = Ticket.query.filter(Ticket.category != DEV_CATEGORY)
-            if team_id is not None:
-                t_query = t_query.filter(Ticket.team_id == team_id)
-            involved_tickets = t_query.filter(
-                (Ticket.assigned_to_id == user.id) |
-                (Ticket.collaborators.any(User.id == user.id))
-            ).all()
-
+            involved_tickets = [tickets_by_id[tid] for tid in involved_ids[user.id]]
             if windowed:
                 involved_tickets = [t for t in involved_tickets if in_window(t.created_at)]
 
             total_involved = len(involved_tickets)
-
-            # Definisi status dinamis dari master Status.filter_group —
-            # sinkron dengan TicketService.get_stats (dulu hardcode:
-            # resolved/closed saja, 'in-progress' hyphen selalu 0,
-            # pending diisi status 'assigned' yang salah).
-            groups = UserService._status_groups()
-            done_names = groups['done']
-            progress_names = groups['progress']
-            pending_names = groups['pending']
 
             if windowed:
                 resolved_tickets = [
@@ -457,34 +477,27 @@ class UserService:
             else:
                 resolved_tickets = [t for t in involved_tickets if t.status.lower() in done_names]
             resolved_count = len(resolved_tickets)
-            
+
             in_progress = len([t for t in involved_tickets if t.status.lower() in progress_names])
             pending = len([t for t in involved_tickets if t.status.lower() in pending_names])
-            
-            # SLA compliance
+
             breached = len([t for t in involved_tickets if t.sla_status == 'breached'])
             sla_compliance = ((total_involved - breached) / total_involved * 100) if total_involved > 0 else 100
-            
-            # Calculate resolution times — basis taken_at (mulai dikerjakan),
-            # fallback created_at; akhir resolved_at fallback updated_at.
-            # Sinkron dengan TicketService.get_stats (dulu created_at saja).
+
             resolution_times = []
             for t in resolved_tickets:
                 hours = UserService._resolution_hours(t.resolved_at, t.updated_at, t.taken_at, t.created_at)
                 if hours is not None:
                     resolution_times.append(hours)
-            
             avg_resolution_time = sum(resolution_times) / len(resolution_times) if resolution_times else 0
-            
-            # Priority breakdown 
+
             priority_breakdown = {
                 'critical': len([t for t in resolved_tickets if t.priority.lower() == 'critical']),
                 'high': len([t for t in resolved_tickets if t.priority.lower() == 'high']),
                 'medium': len([t for t in resolved_tickets if t.priority.lower() == 'medium']),
                 'low': len([t for t in resolved_tickets if t.priority.lower() == 'low']),
             }
-            
-            # Calculate assists (tickets where user is collaborator but NOT primary assignee)
+
             assists_count = len([t for t in involved_tickets if t.assigned_to_id != user.id])
 
             results.append({
@@ -501,7 +514,7 @@ class UserService:
                 'slaCompliance': round(sla_compliance, 1),
                 'priorityBreakdown': priority_breakdown
             })
-        
+
         return results
 
     @staticmethod
